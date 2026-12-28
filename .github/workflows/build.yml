@@ -118,10 +118,15 @@ jobs:
           if [ -n "$FOUND" ]; then
             cp "$FOUND" "$RUNNER_TEMP/keystore/debug.keystore"
             echo "copied from: $FOUND"
-            keytool -list -keystore "$RUNNER_TEMP/keystore/debug.keystore" -storepass android 2>&1 | head -8 || \
-              keytool -list -keystore "$RUNNER_TEMP/keystore/debug.keystore" -storepass '' 2>&1 | head -8 || true
+            keytool -list -keystore "$RUNNER_TEMP/keystore/debug.keystore" -storepass android 2>&1 | head -8 || true
           else
             echo "NO KEYSTORE FOUND"
+          fi
+          echo "== committed keystore fingerprint (must never change) =="
+          if [ -f keystore/debug.keystore ]; then
+            keytool -list -keystore keystore/debug.keystore -storepass android 2>&1 | grep -iE "fingerprint|contains" || true
+          else
+            echo "(keystore/debug.keystore not committed yet)"
           fi
           ls -la "$RUNNER_TEMP/keystore"
 

@@ -1,6 +1,11 @@
 # Session logs - jangan pernah di-commit
 agent-helper/
 
+# The debug keystore is INTENTIONALLY committed: CI signs every APK with it
+# so the signature never changes and updates install over the old app.
+# Deleting it would force every user to uninstall (losing their rootfs).
+!keystore/debug.keystore
+
 # PRoot trees downloaded by CI into assets (never committed)
 app/src/main/assets/proot/*.tar.gz
 
