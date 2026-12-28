@@ -1,0 +1,86 @@
+name: Build Parroot APK
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  build-debug-apks:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      # The PRoot toolchain is not compiled here: one prebuilt, relocatable
+      # tree per ABI is downloaded into assets/proot/<abi>.tar.gz before the
+      # build, so every APK ships all four (~700 KB) and the app picks the
+      # one matching the device at runtime.
+      - name: Download prebuilt PRoot per ABI
+        run: |
+          set -euo pipefail
+          BASE="https://raw.githubusercontent.com/green-green-avk/build-proot-android/master/packages"
+          OUT="app/src/main/assets/proot"
+          mkdir -p "$OUT"
+          mkdir -p "$RUNNER_TEMP/proot-list"
+
+          download() {
+            abi="$1"
+            file="$2"
+            echo "::group::PRoot $abi <- $file"
+            curl -fsSL --retry 3 --retry-delay 2 "$BASE/$file" -o "$OUT/$abi.tar.gz"
+            tar -tzf "$OUT/$abi.tar.gz" > "$RUNNER_TEMP/proot-list/$abi.txt"
+            if ! grep -qx 'root/bin/proot' "$RUNNER_TEMP/proot-list/$abi.txt"; then
+              echo "::error::Unexpected layout in $file (missing root/bin/proot)"
+              cat "$RUNNER_TEMP/proot-list/$abi.txt"
+              exit 1
+            fi
+            echo "loader present: $(grep -c 'root/libexec/proot' "$RUNNER_TEMP/proot-list/$abi.txt" || true)"
+            ls -l "$OUT/$abi.tar.gz"
+            echo "::endgroup::"
+          }
+
+          download arm64-v8a    proot-android-aarch64.tar.gz
+          download armeabi-v7a  proot-android-armv7a.tar.gz
+          download x86_64       proot-android-x86_64.tar.gz
+          download x86          proot-android-i686.tar.gz
+
+          ls -l "$OUT"
+
+      # gradle-wrapper.jar is a binary we do not vendor, so the wrapper is
+      # generated here on every run before gradlew is used.
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Generate Gradle wrapper
+        run: gradle wrapper --gradle-version 8.9 --distribution-type bin
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x ./gradlew
+
+      - name: Assemble Debug APKs
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: List output APKs
+        run: ls -lh app/build/outputs/apk/debug/
+
+      - name: Upload Debug APKs artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: parroot-debug-apks
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error

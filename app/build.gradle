@@ -1,0 +1,65 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+
+android {
+    namespace 'my.parroot.tool'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "my.parroot.tool"
+        minSdk 21
+        targetSdk 34
+        versionCode 1
+        versionName "0.1.0"
+
+        // No `ndk.abiFilters` and no compiled .so: the PRoot binary is a
+        // prebuilt asset downloaded by CI, so `splits.abi` below is the only
+        // thing that decides which APKs exist.
+    }
+
+    // Universal + per-ABI APKs:
+    //   app-arm64-v8a-debug.apk, app-armeabi-v7a-debug.apk,
+    //   app-x86_64-debug.apk,    app-x86-debug.apk,
+    //   app-universal-debug.apk
+    splits {
+        abi {
+            enable true
+            reset()
+            include 'arm64-v8a', 'armeabi-v7a', 'x86_64', 'x86'
+            universalApk true
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    packaging {
+        resources {
+            excludes += ['META-INF/*.version']
+        }
+    }
+}
+
+dependencies {
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1'
+
+    // Pure-Java LZMA/xz decoder. Used to unpack the Parrot rootfs (.tar.xz)
+    // without depending on a system `xz` binary, which Android does not ship.
+    implementation 'org.tukaani:xz:1.9'
+}
