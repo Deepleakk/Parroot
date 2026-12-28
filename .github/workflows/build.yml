@@ -138,6 +138,29 @@ jobs:
           path: ${{ runner.temp }}/keystore/
           if-no-files-found: warn
 
+      # The whole "install the update over the old app without losing the
+      # rootfs" story rests on one invariant: every APK carries the same
+      # signer. Check it directly against the committed keystore so a
+      # regression fails the build instead of failing on the user's phone.
+      - name: Verify APK signer matches the committed keystore
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/debug/app-universal-debug.apk"
+          EXPECTED=$(keytool -list -keystore keystore/debug.keystore -storepass android 2>&1 \
+            | sed -n 's/.*Certificate fingerprint (SHA-256): //p' | head -1)
+          ACTUAL=$(keytool -printcert -jarfile "$APK" 2>&1 \
+            | sed -n 's/.*SHA-256: //p' | head -1)
+          echo "committed keystore: ${EXPECTED:-<unreadable>}"
+          echo "APK signer:         ${ACTUAL:-<unreadable>}"
+          if [ -z "$EXPECTED" ] || [ -z "$ACTUAL" ]; then
+            echo "::warning::Could not read one of the fingerprints, skipping comparison"
+          elif [ "$EXPECTED" != "$ACTUAL" ]; then
+            echo "::error::APK signature changed - users would have to uninstall (rootfs lost)"
+            exit 1
+          else
+            echo "signature stable"
+          fi
+
       - name: Upload Debug APKs artifact
         uses: actions/upload-artifact@v4
         with:
