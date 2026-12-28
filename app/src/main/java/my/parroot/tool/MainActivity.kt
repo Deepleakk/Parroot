@@ -2,17 +2,20 @@ package my.parroot.tool
 
 import android.Manifest
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Button
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -22,6 +25,7 @@ import kotlinx.coroutines.launch
 import my.parroot.tool.abi.AbiCatalog
 import my.parroot.tool.proot.PreinstallManager
 import my.parroot.tool.proot.ProotRunner
+import my.parroot.tool.service.ParrootService
 
 /**
  * Entry point. Nothing in the app is usable until storage access is granted:
@@ -43,6 +47,8 @@ class MainActivity : AppCompatActivity() {
     private var activeJob: Job? = null
     private var appReady = false
     private var awaitingSettings = false
+    private var awaitingBatterySettings = false
+    private var sessionServiceStarted = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -119,11 +125,23 @@ class MainActivity : AppCompatActivity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode != REQUEST_STORAGE) return
-        if (hasStorageAccess()) {
-            enterApp()
-        } else {
-            exitApp("Izin penyimpanan ditolak.")
+        when (requestCode) {
+            REQUEST_STORAGE -> if (hasStorageAccess()) {
+                enterApp()
+            } else {
+                exitApp("Izin penyimpanan ditolak.")
+            }
+            // Non-fatal: without it the session notification is invisible on
+            // Android 13+, but the service still runs and the wakelock works.
+            REQUEST_NOTIFICATIONS -> {
+                val granted = grantResults.isNotEmpty() &&
+                    grantResults[0] == PackageManager.PERMISSION_GRANTED
+                appendLog(
+                    if (granted) "[OK] Izin notifikasi diberikan."
+                    else "[!] Izin notifikasi ditolak - notifikasi tidak akan tampil."
+                )
+                requestBatteryExemption()
+            }
         }
     }
 
@@ -137,6 +155,12 @@ class MainActivity : AppCompatActivity() {
             } else {
                 exitApp("Izin 'All files access' tidak diberikan.")
             }
+        }
+        // Returning from the battery-optimisation exemption screen.
+        if (awaitingBatterySettings) {
+            awaitingBatterySettings = false
+            logBatteryState()
+            startSessionService()
         }
     }
 
@@ -157,6 +181,12 @@ class MainActivity : AppCompatActivity() {
 
         btnPreinstall.setOnClickListener { startPreinstall() }
         btnRunProot.setOnClickListener { startProotTest() }
+
+        // Second gate: notification permission (Android 13+) and the
+        // battery-optimisation exemption. Both are optional in the sense that
+        // refusing either does not close the app - it only weakens background
+        // survival, so we log what was lost and carry on.
+        requestNotificationPermission()
     }
 
     private fun exitApp(reason: String) {
@@ -165,6 +195,104 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, reason, Toast.LENGTH_LONG).show()
         tvAbi.text = getString(R.string.perm_denied)
         finish()
+    }
+
+    // ------------------------------------- notification + battery exemption
+
+    private fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            appendLog("[IZIN] Parroot butuh izin notifikasi:")
+            appendLog("[IZIN] notifikasi itu yang menahan sesi Linux tetap hidup")
+            appendLog("[IZIN] saat layar mati (wakelock + foreground service).")
+            ActivityCompat.requestPermissions(
+                this,
+                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                REQUEST_NOTIFICATIONS
+            )
+        } else {
+            appendLog("[OK] Izin notifikasi sudah berjalan.")
+            requestBatteryExemption()
+        }
+    }
+
+    /**
+     * The "battery one": Doze and App Standby suspend the process when the
+     * screen is off, which kills the session no matter how alive the service
+     * claims to be. Without this exemption the app only survives with the
+     * screen on.
+     */
+    private fun requestBatteryExemption() {
+        if (isIgnoringBatteryOptimizations()) {
+            logBatteryState()
+            startSessionService()
+            return
+        }
+
+        appendLog("[IZIN] Android mematikan aplikasi saat layar mati (Doze).")
+        appendLog("[IZIN] Tanpa pengecualian, sesi Linux ikut mati kena baterai.")
+
+        AlertDialog.Builder(this)
+            .setTitle(R.string.battery_title)
+            .setMessage(R.string.battery_message)
+            .setPositiveButton(R.string.battery_allow) { _, _ -> openBatterySettings() }
+            .setNegativeButton(R.string.battery_skip) { _, _ ->
+                appendLog("[!] Pengecualian baterai dilewati - sesi bisa mati saat layar mati.")
+                startSessionService()
+            }
+            .setCancelable(false)
+            .show()
+    }
+
+    private fun isIgnoringBatteryOptimizations(): Boolean {
+        // Doze does not exist before API 23, so there is nothing to be
+        // exempt from - calling the method there would be a NoSuchMethodError.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        return pm.isIgnoringBatteryOptimizations(packageName)
+    }
+
+    private fun logBatteryState() {
+        if (isIgnoringBatteryOptimizations()) {
+            appendLog("[OK] Pengecualian baterai aktif - sesi aman saat layar mati.")
+        } else {
+            appendLog("[!] Pengecualian baterai tidak aktif.")
+        }
+    }
+
+    private fun openBatterySettings() {
+        val direct = Intent(
+            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            Uri.parse("package:$packageName")
+        )
+        awaitingBatterySettings = true
+        try {
+            startActivityForResult(direct, REQUEST_BATTERY)
+        } catch (e: ActivityNotFoundException) {
+            // Some OEMs block the direct prompt; fall back to the list where
+            // the user has to find us by hand.
+            awaitingBatterySettings = true
+            try {
+                startActivityForResult(
+                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
+                    REQUEST_BATTERY
+                )
+            } catch (e2: ActivityNotFoundException) {
+                awaitingBatterySettings = false
+                appendLog("[!] Layar pengaturan baterai tidak tersedia di perangkat ini.")
+                startSessionService()
+            }
+        }
+    }
+
+    /** Starts the foreground service that holds the wakelock. Idempotent. */
+    private fun startSessionService() {
+        if (sessionServiceStarted) return
+        sessionServiceStarted = true
+        ParrootService.start(this)
+        appendLog("[OK] Foreground service aktif (wakelock dipegang).")
     }
 
     // ----------------------------------------------------------------- main
@@ -260,5 +388,7 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val REQUEST_STORAGE = 41
         private const val REQUEST_ALL_FILES = 42
+        private const val REQUEST_NOTIFICATIONS = 43
+        private const val REQUEST_BATTERY = 44
     }
 }

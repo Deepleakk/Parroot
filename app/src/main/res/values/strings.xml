@@ -3,4 +3,15 @@
     <string name="app_name">Parroot</string>
     <string name="perm_needed">Butuh izin penyimpanan</string>
     <string name="perm_denied">Izin ditolak - aplikasi keluar</string>
+
+    <string name="notif_channel">Sesi Linux</string>
+    <string name="notif_channel_desc">Notifikasi yang menahan proses Parroot tetap hidup saat layar mati.</string>
+    <string name="notif_title">Parroot berjalan</string>
+    <string name="notif_text">Sesi Linux aktif - layar boleh dimatikan.</string>
+    <string name="notif_stop">Berhenti</string>
+
+    <string name="battery_title">Agar sesi tidak mati</string>
+    <string name="battery_message">Android mematikan aplikasi di latar belakang saat layar mati (Doze).\n\nTanpa pengecualian ini, sesi Linux Parroot ikut terhenti begitu layar dimatikan. Beri izin supaya sesi tetap jalan.</string>
+    <string name="battery_allow">Izinkan</string>
+    <string name="battery_skip">Lewati</string>
 </resources>
