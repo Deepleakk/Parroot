@@ -38,12 +38,16 @@ object AbiCatalog {
      * PRoot tree bundled as an asset per ABI. CI downloads these from
      * github.com/green-green-avk/build-proot-android before every build.
      * Layout inside each tarball: `root/bin/proot` + `root/libexec/proot`.
+     *
+     * Values are asset *prefixes* without an extension: AGP repackages `.gz`
+     * assets, so the real name may be `<abi>.tar` or `<abi>.tar.gz`. The exact
+     * file is resolved at runtime with `AssetManager.list()`.
      */
     private val PROOT_ASSETS: Map<String, String> = mapOf(
-        "arm64-v8a" to "proot/arm64-v8a.tar.gz",
-        "armeabi-v7a" to "proot/armeabi-v7a.tar.gz",
-        "x86_64" to "proot/x86_64.tar.gz",
-        "x86" to "proot/x86.tar.gz"
+        "arm64-v8a" to "proot/arm64-v8a",
+        "armeabi-v7a" to "proot/armeabi-v7a",
+        "x86_64" to "proot/x86_64",
+        "x86" to "proot/x86"
     )
 
     /** Parrot rootfs download per ABI (EXALAB/AnLinux-Resources). */
