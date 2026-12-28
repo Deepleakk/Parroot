@@ -146,20 +146,47 @@ jobs:
         run: |
           set -euo pipefail
           APK="app/build/outputs/apk/debug/app-universal-debug.apk"
+          # keytool prints "6D:56:...", apksigner prints "6d56..." - normalise
+          # both to bare lowercase hex before comparing.
+          norm() { tr -d ':' | tr 'A-F' 'a-f' | tr -d '[:space:]'; }
+
           EXPECTED=$(keytool -list -keystore keystore/debug.keystore -storepass android 2>&1 \
             | sed -n 's/.*Certificate fingerprint (SHA-256): //p' | head -1)
-          ACTUAL=$(keytool -printcert -jarfile "$APK" 2>&1 \
-            | sed -n 's/.*SHA-256: //p' | head -1)
-          echo "committed keystore: ${EXPECTED:-<unreadable>}"
-          echo "APK signer:         ${ACTUAL:-<unreadable>}"
-          if [ -z "$EXPECTED" ] || [ -z "$ACTUAL" ]; then
-            echo "::warning::Could not read one of the fingerprints, skipping comparison"
-          elif [ "$EXPECTED" != "$ACTUAL" ]; then
+
+          RAW=""
+          ACTUAL=""
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f 2>/dev/null | sort | tail -1)
+          if [ -n "$APKSIGNER" ]; then
+            RAW=$("$APKSIGNER" verify --print-certs "$APK" 2>&1) || true
+            ACTUAL=$(printf '%s\n' "$RAW" | sed -n 's/.*certificate SHA-256: //p' | head -1)
+          fi
+
+          if [ -z "$ACTUAL" ]; then
+            # Fallback: pull the signer certificate out of META-INF directly.
+            TMP=$(mktemp -d)
+            unzip -o -q "$APK" 'META-INF/*' -d "$TMP" || true
+            CERT=$(ls "$TMP"/META-INF/*.RSA "$TMP"/META-INF/*.DSA "$TMP"/META-INF/*.EC 2>/dev/null | head -1 || true)
+            if [ -n "$CERT" ]; then
+              RAW=$(keytool -printcert -file "$CERT" 2>&1) || true
+              ACTUAL=$(printf '%s\n' "$RAW" | sed -n 's/.*SHA256: //p' | head -1)
+            fi
+          fi
+
+          E=$(printf '%s' "$EXPECTED" | norm)
+          A=$(printf '%s' "$ACTUAL" | norm)
+          echo "committed keystore: ${E:-<unreadable>}"
+          echo "APK signer:         ${A:-<unreadable>}"
+
+          if [ -z "$E" ] || [ -z "$A" ]; then
+            echo "::error::Could not read a certificate fingerprint - refusing to pass silently"
+            printf '%s\n' "$RAW" | head -25
+            exit 1
+          fi
+          if [ "$E" != "$A" ]; then
             echo "::error::APK signature changed - users would have to uninstall (rootfs lost)"
             exit 1
-          else
-            echo "signature stable"
           fi
+          echo "signature stable"
 
       - name: Upload Debug APKs artifact
         uses: actions/upload-artifact@v4
