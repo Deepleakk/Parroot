@@ -7,6 +7,9 @@ on:
     branches: [ "main" ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build-debug-apks:
     runs-on: ubuntu-latest
@@ -14,6 +17,18 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      # AGP signs debug builds with ~/.android/debug.keystore and generates it
+      # if it is missing. Hosted runners are throwaway VMs, so without this
+      # every run would mint a *new* key, the signature would change each time,
+      # and Android would refuse to install the new APK over the old one
+      # ("App not installed") - forcing an uninstall that wipes the rootfs.
+      # The cache keeps one key alive across runs.
+      - name: Restore debug keystore (stable signature)
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: parroot-debug-keystore-v1
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -77,10 +92,17 @@ jobs:
         run: chmod +x ./gradlew
 
       - name: Assemble Debug APKs
+        env:
+          # Becomes the "build" half of i-love-parrot-v<release>.<build>,
+          # and guarantees versionCode increases on every run.
+          PARROOT_BUILD: ${{ github.run_number }}
         run: ./gradlew assembleDebug --stacktrace
 
       - name: List output APKs
-        run: ls -lh app/build/outputs/apk/debug/
+        run: |
+          ls -lh app/build/outputs/apk/debug/
+          REL=$(sed -n 's/^parroot\.release=//p' gradle.properties)
+          echo "Version: i-love-parrot-v${REL}.${GITHUB_RUN_NUMBER}"
 
       - name: Upload Debug APKs artifact
         uses: actions/upload-artifact@v4

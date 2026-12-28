@@ -11,8 +11,20 @@ android {
         applicationId "my.parroot.tool"
         minSdk 21
         targetSdk 34
-        versionCode 1
-        versionName "0.1.0"
+
+        // "i-love-parrot-v<release>.<build>" - see gradle.properties.
+        // The build half comes from CI (PARROOT_BUILD = workflow run number)
+        // so every CI run produces a strictly larger versionCode and Android
+        // accepts it as an in-place update instead of demanding a reinstall.
+        def releaseProp = project.findProperty('parroot.release') ?: '1'
+        def buildProp = System.getenv('PARROOT_BUILD')
+            ?: project.findProperty('parroot.build')
+            ?: '0'
+        def releaseNum = releaseProp.toString().toInteger()
+        def buildNum = buildProp.toString().toInteger()
+
+        versionCode releaseNum * 100000 + buildNum
+        versionName "${releaseNum}.${buildNum}".toString()
 
         // No `ndk.abiFilters` and no compiled .so: the PRoot binary is a
         // prebuilt asset downloaded by CI, so `splits.abi` below is the only

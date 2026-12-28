@@ -175,6 +175,7 @@ class MainActivity : AppCompatActivity() {
         tvAbi.text = "ABI: $abi\nDidukung: ${AbiCatalog.supportedListText()}"
 
         appendLog("[OK] Izin penyimpanan diberikan.")
+        appendLog("Versi: ${versionLabel()}")
         appendLog("ABI perangkat: $abi")
         appendLog("APK mendukung: ${AbiCatalog.supportedListText()} (universal termasuk)")
         appendLog("Rootfs terpasang: ${preinstallManager.isInstalled()}")
@@ -195,6 +196,17 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, reason, Toast.LENGTH_LONG).show()
         tvAbi.text = getString(R.string.perm_denied)
         finish()
+    }
+
+    /** The branded version, e.g. `i-love-parrot-v1.4`. */
+    private fun versionLabel(): String {
+        val name = try {
+            @Suppress("DEPRECATION")
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
+        } catch (e: Exception) {
+            "?"
+        }
+        return "i-love-parrot-v$name"
     }
 
     // ------------------------------------- notification + battery exemption
