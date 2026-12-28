@@ -108,7 +108,7 @@ object AbiCatalog {
         return canonical(abi) in local
     }
 
-    fun prootAsset(abi: String): String? = PROOT_ASSETS[canonical(abi)]
+    fun prootAssetPrefix(abi: String): String? = PROOT_ASSETS[canonical(abi)]
 
     fun rootfs(abi: String): RootfsSource? = ROOTFS[canonical(abi)]
 
