@@ -18,18 +18,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # AGP signs debug builds with ~/.android/debug.keystore and generates it
-      # if it is missing. Hosted runners are throwaway VMs, so without this
-      # every run would mint a *new* key, the signature would change each time,
-      # and Android would refuse to install the new APK over the old one
-      # ("App not installed") - forcing an uninstall that wipes the rootfs.
-      # The cache keeps one key alive across runs.
-      - name: Restore debug keystore (stable signature)
-        uses: actions/cache@v4
-        with:
-          path: ~/.android/debug.keystore
-          key: parroot-debug-keystore-v1
-
+      # AGP signs debug builds with a keystore it generates on the fly. Hosted
+      # runners are throwaway VMs, so without intervention every run mints a
+      # *new* key, the signature changes each time, and Android refuses to
+      # install the new APK over the old one ("App not installed") - forcing
+      # an uninstall that wipes the rootfs.
+      #
+      # actions/cache cannot be used here: AGP does not write to
+      # ~/.android/debug.keystore on these runners, so the save step fails
+      # with "Path Validation Error". Instead the key AGP actually uses is
+      # exported below and committed to keystore/debug.keystore, which
+      # build.gradle points at explicitly.
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -103,6 +102,36 @@ jobs:
           ls -lh app/build/outputs/apk/debug/
           REL=$(sed -n 's/^parroot\.release=//p' gradle.properties)
           echo "Version: i-love-parrot-v${REL}.${GITHUB_RUN_NUMBER}"
+
+      # Locate the keystore AGP signed with, so it can be committed to the
+      # repo and reused by every future build (stable signature = the new APK
+      # installs over the old one without uninstalling).
+      - name: Locate signing keystore
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/keystore"
+          echo "== searching =="
+          find "$HOME" /usr/local/lib/android "$ANDROID_HOME" -name '*.keystore' -o -name '*.jks' 2>/dev/null | head -20 || true
+          echo "== .android =="
+          ls -la "$HOME/.android" 2>/dev/null || echo "(no ~/.android)"
+          FOUND=$(find "$HOME" /usr/local/lib/android "$ANDROID_HOME" \( -name 'debug.keystore' -o -name '*.jks' \) 2>/dev/null | head -1)
+          if [ -n "$FOUND" ]; then
+            cp "$FOUND" "$RUNNER_TEMP/keystore/debug.keystore"
+            echo "copied from: $FOUND"
+            keytool -list -keystore "$RUNNER_TEMP/keystore/debug.keystore" -storepass android 2>&1 | head -8 || \
+              keytool -list -keystore "$RUNNER_TEMP/keystore/debug.keystore" -storepass '' 2>&1 | head -8 || true
+          else
+            echo "NO KEYSTORE FOUND"
+          fi
+          ls -la "$RUNNER_TEMP/keystore"
+
+      - name: Upload signing keystore
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: signing-keystore
+          path: ${{ runner.temp }}/keystore/
+          if-no-files-found: warn
 
       - name: Upload Debug APKs artifact
         uses: actions/upload-artifact@v4
