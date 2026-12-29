@@ -180,40 +180,57 @@
         android:orientation="vertical"
         android:visibility="gone">
 
-        <!-- App bar -->
-        <LinearLayout
+        <WebView
+            android:id="@+id/terminalView"
             android:layout_width="match_parent"
-            android:layout_height="50dp"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:background="@color/bg" />
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="@color/divider" />
+
+        <!-- Dock: status + quick actions (always visible; hosts the menu button) -->
+        <LinearLayout
+            android:id="@+id/dockedBar"
+            android:layout_width="match_parent"
+            android:layout_height="44dp"
             android:background="@color/bg_bar"
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:paddingStart="16dp"
             android:paddingEnd="2dp">
 
-            <LinearLayout
+            <TextView
+                android:id="@+id/tvStatus"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:orientation="vertical">
+                android:ellipsize="end"
+                android:singleLine="true"
+                android:text="starting…"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp" />
 
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="Parroot"
-                    android:textColor="@color/text_primary"
-                    android:textSize="16sp"
-                    android:textStyle="bold" />
+            <ImageButton
+                android:id="@+id/btnDockKeyboard"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Show keyboard"
+                android:src="@drawable/ic_keyboard"
+                android:tint="@color/text_body" />
 
-                <TextView
-                    android:id="@+id/tvStatus"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:ellipsize="end"
-                    android:singleLine="true"
-                    android:text="starting…"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="11sp" />
-            </LinearLayout>
+            <ImageButton
+                android:id="@+id/btnDockRestart"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Restart session"
+                android:src="@drawable/ic_refresh"
+                android:tint="@color/text_body" />
 
             <ImageButton
                 android:id="@+id/btnMenu"
@@ -225,12 +242,7 @@
                 android:tint="@color/text_body" />
         </LinearLayout>
 
-        <View
-            android:layout_width="match_parent"
-            android:layout_height="1dp"
-            android:background="@color/divider" />
-
-        <!-- Top extra keys row (ESC CTRL ALT TAB ~ |) -->
+        <!-- Extra keys, two stacked rows at the bottom (ESC CTRL ALT TAB ~ | above arrows - /) -->
         <HorizontalScrollView
             android:id="@+id/extraKeysTopScroll"
             android:layout_width="match_parent"
@@ -247,7 +259,7 @@
                 android:paddingStart="8dp"
                 android:paddingTop="6dp"
                 android:paddingEnd="8dp"
-                android:paddingBottom="4dp" />
+                android:paddingBottom="3dp" />
         </HorizontalScrollView>
 
         <View
@@ -255,60 +267,6 @@
             android:layout_height="1dp"
             android:background="@color/divider" />
 
-        <WebView
-            android:id="@+id/terminalView"
-            android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1"
-            android:background="@color/bg" />
-
-        <View
-            android:layout_width="match_parent"
-            android:layout_height="1dp"
-            android:background="@color/divider" />
-
-        <!-- Dock: session label + quick actions (can be hidden from the menu) -->
-        <LinearLayout
-            android:id="@+id/dockedBar"
-            android:layout_width="match_parent"
-            android:layout_height="44dp"
-            android:background="@color/bg_bar"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingStart="16dp"
-            android:paddingEnd="2dp">
-
-            <TextView
-                android:id="@+id/tvDockSession"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:ellipsize="end"
-                android:singleLine="true"
-                android:text="Session 1 · Parrot Linux"
-                android:textColor="#C7D5E3"
-                android:textSize="13sp" />
-
-            <ImageButton
-                android:id="@+id/btnDockKeyboard"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Show keyboard"
-                android:src="@drawable/ic_keyboard"
-                android:tint="#C7D5E3" />
-
-            <ImageButton
-                android:id="@+id/btnDockRestart"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Restart session"
-                android:src="@drawable/ic_refresh"
-                android:tint="#C7D5E3" />
-        </LinearLayout>
-
-        <!-- Bottom extra keys row (arrows, - /) -->
         <HorizontalScrollView
             android:id="@+id/extraKeysScroll"
             android:layout_width="match_parent"
@@ -324,9 +282,9 @@
                 android:layout_height="wrap_content"
                 android:orientation="horizontal"
                 android:paddingStart="8dp"
-                android:paddingTop="4dp"
+                android:paddingTop="3dp"
                 android:paddingEnd="8dp"
-                android:paddingBottom="8dp" />
+                android:paddingBottom="6dp" />
         </HorizontalScrollView>
     </LinearLayout>
 </FrameLayout>

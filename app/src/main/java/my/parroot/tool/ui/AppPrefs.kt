@@ -19,12 +19,6 @@ class AppPrefs(context: Context) {
             prefs.edit().putBoolean(KEY_EXTRA_KEYS, value).apply()
         }
 
-    var showDock: Boolean
-        get() = prefs.getBoolean(KEY_DOCK, true)
-        set(value) {
-            prefs.edit().putBoolean(KEY_DOCK, value).apply()
-        }
-
     var keepScreenOn: Boolean
         get() = prefs.getBoolean(KEY_KEEP_SCREEN_ON, false)
         set(value) {
@@ -38,7 +32,6 @@ class AppPrefs(context: Context) {
 
         private const val KEY_FONT_SIZE = "font_size"
         private const val KEY_EXTRA_KEYS = "show_extra_keys"
-        private const val KEY_DOCK = "show_dock"
         private const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
     }
 }

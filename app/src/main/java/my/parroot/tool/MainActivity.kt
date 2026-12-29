@@ -93,7 +93,6 @@ class MainActivity : AppCompatActivity() {
     // ------------------------------------------------------------ terminal
     private lateinit var tvStatus: TextView
     private lateinit var terminalView: WebView
-    private lateinit var dockedBar: LinearLayout
     private lateinit var extraKeysTopScroll: HorizontalScrollView
     private lateinit var extraKeysTopRow: LinearLayout
     private lateinit var extraKeysScroll: HorizontalScrollView
@@ -189,7 +188,6 @@ class MainActivity : AppCompatActivity() {
 
         tvStatus = findViewById(R.id.tvStatus)
         terminalView = findViewById(R.id.terminalView)
-        dockedBar = findViewById(R.id.dockedBar)
         extraKeysTopScroll = findViewById(R.id.extraKeysTopScroll)
         extraKeysTopRow = findViewById(R.id.extraKeysTopRow)
         extraKeysScroll = findViewById(R.id.extraKeysScroll)
@@ -819,7 +817,6 @@ class MainActivity : AppCompatActivity() {
         val keysVisibility = if (prefs.showExtraKeys) View.VISIBLE else View.GONE
         extraKeysTopScroll.visibility = keysVisibility
         extraKeysScroll.visibility = keysVisibility
-        dockedBar.visibility = if (prefs.showDock) View.VISIBLE else View.GONE
         if (webReady) {
             terminalView.evaluateJavascript("Parroot.setFontSize(${prefs.fontSize})", null)
         }
@@ -852,12 +849,10 @@ class MainActivity : AppCompatActivity() {
 
         val swKeep = view.findViewById<SwitchCompat>(R.id.swKeepScreenOn)
         val swExtra = view.findViewById<SwitchCompat>(R.id.swExtraKeys)
-        val swDock = view.findViewById<SwitchCompat>(R.id.swDock)
         val tvFont = view.findViewById<TextView>(R.id.tvFontSize)
 
         swKeep.isChecked = prefs.keepScreenOn
         swExtra.isChecked = prefs.showExtraKeys
-        swDock.isChecked = prefs.showDock
         tvFont.text = prefs.fontSize.toString()
 
         swKeep.setOnCheckedChangeListener { _, checked ->
@@ -866,10 +861,6 @@ class MainActivity : AppCompatActivity() {
         }
         swExtra.setOnCheckedChangeListener { _, checked ->
             prefs.showExtraKeys = checked
-            applyPrefsToUi()
-        }
-        swDock.setOnCheckedChangeListener { _, checked ->
-            prefs.showDock = checked
             applyPrefsToUi()
         }
         view.findViewById<View>(R.id.btnFontDown).setOnClickListener {

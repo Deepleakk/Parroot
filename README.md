@@ -49,10 +49,14 @@ flow, with the terminal UI layered on top afterwards.
   up where it left off instead of starting over.
 - **Real PTY terminal** — `script` inside the guest allocates a real PTY, so
   bash/readline colours, job control, `vim`, `htop` and friends work. The UI
-  is an offline-bundled xterm.js with JetBrains Mono, a Termux-style
-  extra-keys row (ESC/CTRL/ALT/TAB/arrows) and live PTY resizing.
-- **Long-press options sheet** — keep screen on, toggle extra keys / dock,
-  font size, clear terminal, restart session, diagnostics, reinstall rootfs.
+  is an offline-bundled xterm.js with JetBrains Mono, two stacked extra-keys
+  rows (ESC/CTRL/ALT/TAB/~ | and arrows/- /) and live PTY resizing.
+- **No header bar** — the terminal fills the screen; a slim dock at the
+  bottom shows the session status, keyboard, restart and menu buttons.
+- **Long-press selects text** — hold a word to select and copy it to the
+  clipboard. The options sheet opens from the dock's ⋮ button: keep screen
+  on, toggle extra keys, font size, paste, clear terminal, restart session,
+  diagnostics, reinstall rootfs.
 - **Storage permission gate** — on first launch the app asks for storage
   access before anything else; refuse it and the app closes instead of
   half-working.
@@ -83,7 +87,7 @@ runtime, so the universal APK behaves exactly like the matching split one.
 4. On the install screen press **Install Rootfs** and wait for the download
    + extract (progress and live log are shown).
 5. The terminal opens automatically — you are at a Parrot bash prompt.
-   Long-press the terminal (or tap **⋮**) for options; **Diagnostics log →
+   Tap **⋮** in the bottom dock for options; **Diagnostics log →
    Test proot** still runs the quick `uname -a` / `/etc/os-release` check.
 
 ## Permissions
