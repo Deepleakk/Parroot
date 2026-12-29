@@ -14,6 +14,7 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import my.parroot.tool.MainActivity
 import my.parroot.tool.R
+import my.parroot.tool.proot.TerminalSession
 
 /**
  * Foreground service that keeps a proot session from being killed.
@@ -47,6 +48,7 @@ class ParrootService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                TerminalSession.stopActive()
                 stopSelf()
                 return START_NOT_STICKY
             }

@@ -1,8 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Parroot</string>
-    <string name="perm_needed">Storage permission needed</string>
-    <string name="perm_denied">Permission denied - the app will exit</string>
 
     <string name="notif_channel">Linux session</string>
     <string name="notif_channel_desc">Notification that keeps the Parroot process alive while the screen is off.</string>

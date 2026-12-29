@@ -71,6 +71,7 @@ class TerminalSession(private val context: Context) {
             return false
         }
         process = proc
+        active = this
 
         Thread({
             val buffer = ByteArray(8192)
@@ -126,6 +127,7 @@ class TerminalSession(private val context: Context) {
 
     fun stop() {
         generation++
+        if (active === this) active = null
         val proc = process ?: return
         process = null
         try {
@@ -163,5 +165,23 @@ class TerminalSession(private val context: Context) {
         /** Host path inside the rootfs; guest path is /root/.parroot-session.sh. */
         const val GUEST_SCRIPT_REL = "root/.parroot-session.sh"
         private const val GUEST_SCRIPT_PATH = "/root/.parroot-session.sh"
+
+        /** The interactive session currently running in this process, if any. */
+        @Volatile
+        private var active: TerminalSession? = null
+
+        /**
+         * Set by MainActivity so that a stop request coming from outside the
+         * activity (the notification's Stop action) also updates the UI.
+         */
+        @Volatile
+        var externalStopHandler: ((TerminalSession) -> Unit)? = null
+
+        /** Stops whichever interactive session is running. */
+        fun stopActive() {
+            val session = active ?: return
+            val handler = externalStopHandler
+            if (handler != null) handler(session) else session.stop()
+        }
     }
 }

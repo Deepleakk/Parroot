@@ -16,8 +16,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
-import android.os.Handler
-import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.util.Base64
@@ -155,6 +153,18 @@ class MainActivity : AppCompatActivity() {
         preinstallManager = PreinstallManager(this)
         prootRunner = ProotRunner(this)
         terminalSession = TerminalSession(this)
+
+        // The notification's Stop action goes through TerminalSession.stopActive().
+        TerminalSession.externalStopHandler = { session ->
+            runOnUiThread {
+                if (!isDestroyed && session === terminalSession) {
+                    terminalSession.stop()
+                    clearLatches()
+                    setStatus("stopped", DANGER)
+                    jsWrite("\r\n\u001b[38;5;244m[session stopped]\u001b[0m\r\n")
+                }
+            }
+        }
 
         bindViews()
         setupTerminalWebView()
@@ -438,7 +448,7 @@ class MainActivity : AppCompatActivity() {
         if (!installRunning) {
             tvInstallInfo.text =
                 "The rootfs is not installed yet.\n" +
-                    "Download Parrot Security (~70 MB) and unpack it to app storage (~380 MB free)."
+                    "Download Parrot Security (~70 MB) and unpack it to app storage (~420 MB free)."
             installProgress.visibility = View.GONE
             installLogScroll.visibility = View.GONE
         }
@@ -731,7 +741,7 @@ class MainActivity : AppCompatActivity() {
     // ---------------------------------------------------------- extra keys
 
     private fun setupExtraKeys() {
-        // Two rows, one above the terminal and one below it.
+        // Two stacked rows at the bottom, right above the soft keyboard.
         val topSpecs = listOf(
             ExtraKey("ESC", data = "\u001b"),
             ExtraKey("CTRL", toggle = TOGGLE_CTRL),
@@ -754,20 +764,25 @@ class MainActivity : AppCompatActivity() {
         for (spec in bottomSpecs) extraKeysRow.addView(makeKeyView(spec))
     }
 
-    private fun makeKeyView(spec: ExtraKey): TextView {
+    private fun makeKeyView(spec: ExtraKey): Button {
         val density = resources.displayMetrics.density
         fun dp(v: Int): Int = (v * density + 0.5f).toInt()
 
-        val tv = TextView(this).apply {
+        val btn = Button(this).apply {
             text = spec.label
             textSize = 13f
+            setAllCaps(false)
             setTextColor(Color.parseColor("#D7E3EE"))
             gravity = Gravity.CENTER
             typeface = Typeface.MONOSPACE
             background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_key)
-            setPadding(dp(12), dp(7), dp(12), dp(7))
+            setPadding(dp(10), 0, dp(10), 0)
+            minWidth = dp(44)
+            minHeight = dp(44)
+            includeFontPadding = false
+            stateListAnimator = null
             isClickable = true
-            isFocusable = false
+            isFocusable = true
             val lp = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -792,10 +807,10 @@ class MainActivity : AppCompatActivity() {
             }
         }
         when (spec.toggle) {
-            TOGGLE_CTRL -> ctrlKeyView = tv
-            TOGGLE_ALT -> altKeyView = tv
+            TOGGLE_CTRL -> ctrlKeyView = btn
+            TOGGLE_ALT -> altKeyView = btn
         }
-        return tv
+        return btn
     }
 
     private fun clearLatches() {
@@ -845,6 +860,17 @@ class MainActivity : AppCompatActivity() {
             w.setGravity(Gravity.BOTTOM)
             w.setDimAmount(0.55f)
             w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+        }
+
+        // Cap the sheet at 85% of the screen so the ScrollView scrolls on
+        // short or landscape displays instead of clipping the last rows.
+        val maxSheetHeight = (resources.displayMetrics.heightPixels * 0.85f).toInt()
+        view.post {
+            if (view.height > maxSheetHeight) {
+                val lp = view.layoutParams
+                lp.height = maxSheetHeight
+                view.layoutParams = lp
+            }
         }
 
         val swKeep = view.findViewById<SwitchCompat>(R.id.swKeepScreenOn)
@@ -1026,6 +1052,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         activeJob?.cancel()
+        TerminalSession.externalStopHandler = null
         terminalSession.stop()
         super.onDestroy()
     }
