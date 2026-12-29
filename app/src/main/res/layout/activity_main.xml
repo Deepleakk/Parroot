@@ -187,19 +187,12 @@
             android:background="@color/bg_bar"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingStart="14dp"
+            android:paddingStart="16dp"
             android:paddingEnd="2dp">
-
-            <View
-                android:id="@+id/statusDot"
-                android:layout_width="9dp"
-                android:layout_height="9dp"
-                android:background="@drawable/bg_dot" />
 
             <LinearLayout
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="10dp"
                 android:layout_weight="1"
                 android:orientation="vertical">
 
@@ -237,6 +230,31 @@
             android:layout_height="1dp"
             android:background="@color/divider" />
 
+        <!-- Top extra keys row (ESC CTRL ALT TAB ~ |) -->
+        <HorizontalScrollView
+            android:id="@+id/extraKeysTopScroll"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@color/bg_bar"
+            android:overScrollMode="never"
+            android:scrollbars="none">
+
+            <LinearLayout
+                android:id="@+id/extraKeysTopRow"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:paddingStart="8dp"
+                android:paddingTop="6dp"
+                android:paddingEnd="8dp"
+                android:paddingBottom="4dp" />
+        </HorizontalScrollView>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="@color/divider" />
+
         <WebView
             android:id="@+id/terminalView"
             android:layout_width="match_parent"
@@ -249,7 +267,7 @@
             android:layout_height="1dp"
             android:background="@color/divider" />
 
-        <!-- Dock: session tab + quick actions (can be hidden from the menu) -->
+        <!-- Dock: session label + quick actions (can be hidden from the menu) -->
         <LinearLayout
             android:id="@+id/dockedBar"
             android:layout_width="match_parent"
@@ -257,26 +275,19 @@
             android:background="@color/bg_bar"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingStart="12dp"
+            android:paddingStart="16dp"
             android:paddingEnd="2dp">
-
-            <View
-                android:layout_width="7dp"
-                android:layout_height="7dp"
-                android:background="@drawable/bg_dot_green" />
 
             <TextView
                 android:id="@+id/tvDockSession"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
                 android:layout_weight="1"
                 android:ellipsize="end"
-                android:fontFamily="monospace"
                 android:singleLine="true"
-                android:text="session 1 · root@parrot"
+                android:text="Session 1 · Parrot Linux"
                 android:textColor="#C7D5E3"
-                android:textSize="12sp" />
+                android:textSize="13sp" />
 
             <ImageButton
                 android:id="@+id/btnDockKeyboard"
@@ -297,7 +308,7 @@
                 android:tint="#C7D5E3" />
         </LinearLayout>
 
-        <!-- Extra keys row: ESC CTRL ALT TAB arrows etc. (can be hidden) -->
+        <!-- Bottom extra keys row (arrows, - /) -->
         <HorizontalScrollView
             android:id="@+id/extraKeysScroll"
             android:layout_width="match_parent"

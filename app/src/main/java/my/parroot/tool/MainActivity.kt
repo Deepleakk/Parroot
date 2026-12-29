@@ -4,10 +4,11 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Dialog
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
@@ -90,10 +91,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvInstallLog: TextView
 
     // ------------------------------------------------------------ terminal
-    private lateinit var statusDot: View
     private lateinit var tvStatus: TextView
     private lateinit var terminalView: WebView
     private lateinit var dockedBar: LinearLayout
+    private lateinit var extraKeysTopScroll: HorizontalScrollView
+    private lateinit var extraKeysTopRow: LinearLayout
     private lateinit var extraKeysScroll: HorizontalScrollView
     private lateinit var extraKeysRow: LinearLayout
     private lateinit var btnMenu: ImageButton
@@ -185,10 +187,11 @@ class MainActivity : AppCompatActivity() {
         installLogScroll = findViewById(R.id.installLogScroll)
         tvInstallLog = findViewById(R.id.tvInstallLog)
 
-        statusDot = findViewById(R.id.statusDot)
         tvStatus = findViewById(R.id.tvStatus)
         terminalView = findViewById(R.id.terminalView)
         dockedBar = findViewById(R.id.dockedBar)
+        extraKeysTopScroll = findViewById(R.id.extraKeysTopScroll)
+        extraKeysTopRow = findViewById(R.id.extraKeysTopRow)
         extraKeysScroll = findViewById(R.id.extraKeysScroll)
         extraKeysRow = findViewById(R.id.extraKeysRow)
         btnMenu = findViewById(R.id.btnMenu)
@@ -558,42 +561,34 @@ class MainActivity : AppCompatActivity() {
 
     @SuppressLint("ClickableViewAccessibility")
     private fun setupTerminalTouch() {
+        // Only a short tap is handled here (show the keyboard). Long-press is
+        // left to the WebView so xterm.js can select text and copy it.
         val slop = ViewConfiguration.get(this).scaledTouchSlop
-        val handler = Handler(Looper.getMainLooper())
         var downX = 0f
         var downY = 0f
+        var downTime = 0L
         var moved = false
-        var longFired = false
-        val longPress = Runnable {
-            if (!moved && !longFired) {
-                longFired = true
-                terminalView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                showMenu()
-            }
-        }
 
         terminalView.setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = event.x
                     downY = event.y
+                    downTime = System.currentTimeMillis()
                     moved = false
-                    longFired = false
-                    handler.postDelayed(longPress, 480)
                 }
                 MotionEvent.ACTION_MOVE -> {
                     if (abs(event.x - downX) > slop || abs(event.y - downY) > slop) {
                         moved = true
-                        handler.removeCallbacks(longPress)
                     }
                 }
                 MotionEvent.ACTION_UP -> {
-                    handler.removeCallbacks(longPress)
-                    if (!moved && !longFired) showKeyboard()
+                    if (!moved && System.currentTimeMillis() - downTime < 350) {
+                        showKeyboard()
+                    }
                 }
-                MotionEvent.ACTION_CANCEL -> handler.removeCallbacks(longPress)
             }
-            // Let the WebView process scroll, tap and keyboard input normally.
+            // Let the WebView process scroll, selection and keyboard input.
             false
         }
     }
@@ -614,6 +609,29 @@ class MainActivity : AppCompatActivity() {
         fun resize(cols: Int, rows: Int) {
             runOnUiThread { onTermResize(cols, rows) }
         }
+
+        @JavascriptInterface
+        fun copy(text: String) {
+            runOnUiThread { onTermCopy(text) }
+        }
+
+        @JavascriptInterface
+        fun haptic() {
+            runOnUiThread {
+                terminalView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            }
+        }
+    }
+
+    private fun onTermCopy(text: String) {
+        if (text.isEmpty()) return
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("Parroot terminal", text))
+        val preview = text.replace("\n", " ").trim().let {
+            if (it.length > 40) it.take(40) + "…" else it
+        }
+        Toast.makeText(this, "Copied: $preview", Toast.LENGTH_SHORT).show()
+        appendLog("[COPY] ${text.take(200)}")
     }
 
     private fun onTermReady(cols: Int, rows: Int) {
@@ -708,71 +726,78 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setStatus(state: String, color: Int) {
-        statusDot.backgroundTintList = ColorStateList.valueOf(color)
-        tvStatus.text = "v${pkgVersionName()} · ${AbiCatalog.detected()} · $state"
+        tvStatus.text = "${AbiCatalog.detected()} · $state"
+        tvStatus.setTextColor(color)
     }
 
     // ---------------------------------------------------------- extra keys
 
     private fun setupExtraKeys() {
-        val specs = listOf(
+        // Two rows, one above the terminal and one below it.
+        val topSpecs = listOf(
             ExtraKey("ESC", data = "\u001b"),
             ExtraKey("CTRL", toggle = TOGGLE_CTRL),
             ExtraKey("ALT", toggle = TOGGLE_ALT),
             ExtraKey("TAB", data = "\t"),
+            ExtraKey("~", data = "~"),
+            ExtraKey("|", data = "|")
+        )
+        val bottomSpecs = listOf(
+            ExtraKey("←", data = "\u001b[D"),
             ExtraKey("↑", data = "\u001b[A"),
             ExtraKey("↓", data = "\u001b[B"),
-            ExtraKey("←", data = "\u001b[D"),
             ExtraKey("→", data = "\u001b[C"),
             ExtraKey("-", data = "-"),
-            ExtraKey("/", data = "/"),
-            ExtraKey("|", data = "|"),
-            ExtraKey("~", data = "~")
+            ExtraKey("/", data = "/")
         )
+        extraKeysTopRow.removeAllViews()
+        extraKeysRow.removeAllViews()
+        for (spec in topSpecs) extraKeysTopRow.addView(makeKeyView(spec))
+        for (spec in bottomSpecs) extraKeysRow.addView(makeKeyView(spec))
+    }
+
+    private fun makeKeyView(spec: ExtraKey): TextView {
         val density = resources.displayMetrics.density
         fun dp(v: Int): Int = (v * density + 0.5f).toInt()
 
-        extraKeysRow.removeAllViews()
-        for (spec in specs) {
-            val tv = TextView(this).apply {
-                text = spec.label
-                textSize = 13f
-                setTextColor(Color.parseColor("#D7E3EE"))
-                gravity = Gravity.CENTER
-                typeface = Typeface.MONOSPACE
-                background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_key)
-                setPadding(dp(12), dp(7), dp(12), dp(7))
-                isClickable = true
-                isFocusable = false
-                val lp = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                )
-                lp.marginEnd = dp(6)
-                layoutParams = lp
-                setOnClickListener { view ->
-                    when (spec.toggle) {
-                        TOGGLE_CTRL -> {
-                            ctrlLatch = !ctrlLatch
-                            view.isSelected = ctrlLatch
-                        }
-                        TOGGLE_ALT -> {
-                            altLatch = !altLatch
-                            view.isSelected = altLatch
-                        }
-                        else -> {
-                            clearLatches()
-                            terminalSession.writeString(spec.data ?: "")
-                        }
+        val tv = TextView(this).apply {
+            text = spec.label
+            textSize = 13f
+            setTextColor(Color.parseColor("#D7E3EE"))
+            gravity = Gravity.CENTER
+            typeface = Typeface.MONOSPACE
+            background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_key)
+            setPadding(dp(12), dp(7), dp(12), dp(7))
+            isClickable = true
+            isFocusable = false
+            val lp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            lp.marginEnd = dp(6)
+            layoutParams = lp
+            setOnClickListener { view ->
+                when (spec.toggle) {
+                    TOGGLE_CTRL -> {
+                        ctrlLatch = !ctrlLatch
+                        view.isSelected = ctrlLatch
+                    }
+                    TOGGLE_ALT -> {
+                        altLatch = !altLatch
+                        view.isSelected = altLatch
+                    }
+                    else -> {
+                        clearLatches()
+                        terminalSession.writeString(spec.data ?: "")
                     }
                 }
             }
-            when (spec.toggle) {
-                TOGGLE_CTRL -> ctrlKeyView = tv
-                TOGGLE_ALT -> altKeyView = tv
-            }
-            extraKeysRow.addView(tv)
         }
+        when (spec.toggle) {
+            TOGGLE_CTRL -> ctrlKeyView = tv
+            TOGGLE_ALT -> altKeyView = tv
+        }
+        return tv
     }
 
     private fun clearLatches() {
@@ -791,7 +816,9 @@ class MainActivity : AppCompatActivity() {
     // ----------------------------------------------------------- prefs / UI
 
     private fun applyPrefsToUi() {
-        extraKeysScroll.visibility = if (prefs.showExtraKeys) View.VISIBLE else View.GONE
+        val keysVisibility = if (prefs.showExtraKeys) View.VISIBLE else View.GONE
+        extraKeysTopScroll.visibility = keysVisibility
+        extraKeysScroll.visibility = keysVisibility
         dockedBar.visibility = if (prefs.showDock) View.VISIBLE else View.GONE
         if (webReady) {
             terminalView.evaluateJavascript("Parroot.setFontSize(${prefs.fontSize})", null)
@@ -851,6 +878,10 @@ class MainActivity : AppCompatActivity() {
         view.findViewById<View>(R.id.btnFontUp).setOnClickListener {
             changeFontSize(1, tvFont)
         }
+        view.findViewById<View>(R.id.rowPaste).setOnClickListener {
+            dialog.dismiss()
+            pasteFromClipboard()
+        }
         view.findViewById<View>(R.id.rowClear).setOnClickListener {
             terminalView.evaluateJavascript("Parroot.clear()", null)
             dialog.dismiss()
@@ -871,6 +902,22 @@ class MainActivity : AppCompatActivity() {
             dialog.dismiss()
             showAbout()
         }
+    }
+
+    private fun pasteFromClipboard() {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clip = cm.primaryClip
+        if (clip == null || clip.itemCount == 0) {
+            Toast.makeText(this, "Clipboard is empty", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val text = clip.getItemAt(0).coerceToText(this)?.toString()
+        if (text.isNullOrEmpty()) {
+            Toast.makeText(this, "Clipboard is empty", Toast.LENGTH_SHORT).show()
+            return
+        }
+        clearLatches()
+        terminalSession.writeString(text)
     }
 
     private fun changeFontSize(delta: Int, label: TextView) {

@@ -103,12 +103,14 @@ PROOT_VERSION=$(./"$PROOT_NAME" --version 2>&1)
 PROBE=$?
 # The probe's output is captured, so a real exec error would otherwise be
 # swallowed - surface it, it carries the errno that explains the failure.
-if [ "$PROBE" -ne 0 ] && [ -n "$PROOT_VERSION" ]; then
+if [ "$PROBE" -ne 0 ] && [ -n "$PROOT_VERSION" ] && [ "$PARROOT_EXEC" != "1" ]; then
     echo "[..] probe output (exit $PROBE):" >&2
     echo "$PROOT_VERSION" | sed -n '1,4p' >&2
 fi
 if [ "$PROBE" -eq 126 ] || [ "$PROBE" -eq 127 ]; then
-    echo "[..] direct exec failed (exit $PROBE), retrying via the system linker" >&2
+    if [ "$PARROOT_EXEC" != "1" ]; then
+        echo "[..] direct exec failed (exit $PROBE), retrying via the system linker" >&2
+    fi
     if [ -x /system/bin/linker64 ]; then
         PROOT_CMD=/system/bin/linker64
         USE_LINKER=1
@@ -122,10 +124,14 @@ if [ "$PROBE" -eq 126 ] || [ "$PROBE" -eq 127 ]; then
     fi
 fi
 PROOT_INFO=$(echo "$PROOT_VERSION" | sed -n '/built-in accelerators/p')
-if [ -n "$PROOT_INFO" ]; then
-    echo "[..] $PROOT_INFO"
-else
-    echo "[..] proot exec OK"
+# Interactive terminal sessions skip the `[..]` banner lines so the screen
+# starts clean at the shell prompt; other runs keep them as diagnostics.
+if [ "$PARROOT_EXEC" != "1" ]; then
+    if [ -n "$PROOT_INFO" ]; then
+        echo "[..] $PROOT_INFO"
+    else
+        echo "[..] proot exec OK"
+    fi
 fi
 
 # Only bind paths that exist on this device; a missing bind makes proot abort.
