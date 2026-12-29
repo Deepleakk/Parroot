@@ -304,8 +304,8 @@
             android:layout_height="wrap_content"
             android:background="@color/bg_bar"
             android:fillViewport="false"
-            android:horizontalScrollBarEnabled="false"
-            android:overScrollMode="never">
+            android:overScrollMode="never"
+            android:scrollbars="none">
 
             <LinearLayout
                 android:id="@+id/extraKeysRow"
