@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import java.io.BufferedReader
 import java.io.File
+import java.io.IOException
 import java.io.InputStreamReader
 
 /**
@@ -32,6 +33,37 @@ class ProotRunner(private val context: Context) {
         outFile.setReadable(true, false)
         outFile.setExecutable(true, false)
         return outFile
+    }
+
+    /**
+     * Starts a long-lived proot process running [commandArgs] inside the
+     * rootfs and returns it with stdout/stderr merged. Used by the interactive
+     * terminal (see TerminalSession); throws IOException when the toolchain
+     * or the rootfs is not ready.
+     */
+    fun startProcess(rootfsDir: File, vararg commandArgs: String): Process {
+        val ready = when (val state = runtime.ensureReady()) {
+            is ProotRuntime.State.Failed -> throw IOException(state.message)
+            is ProotRuntime.State.Ready -> state
+        }
+        if (!rootfsDir.isDirectory) {
+            throw IOException("Rootfs missing at ${rootfsDir.absolutePath}. Run Preinstall first.")
+        }
+        val scriptFile = prepareStartScript()
+        val args = mutableListOf(
+            "/system/bin/sh",
+            scriptFile.absolutePath,
+            ready.binary.absolutePath,
+            rootfsDir.absolutePath,
+            prootTmpDir.absolutePath,
+            ready.loader.absolutePath
+        )
+        args.addAll(commandArgs)
+        val pb = ProcessBuilder(args).redirectErrorStream(true)
+        // Tells start-parrot.sh to exec proot instead of waiting on it, so
+        // Process.destroy() hits proot itself and --kill-on-exit reaps guests.
+        pb.environment()["PARROOT_EXEC"] = "1"
+        return pb.start()
     }
 
     fun runCommand(

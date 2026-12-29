@@ -21,21 +21,21 @@ It is deliberately thin: the goal is a working "open app → you are in Linux"
 flow, with the terminal UI layered on top afterwards.
 
 ```
-┌─────────────────────────────────────────────┐
-│ Parroot (Android app)                       │
-│                                             │
-│  PreinstallManager ──► filesDir/rootfs/     │   73 MB .tar.xz download
-│  ProotRuntime      ──► filesDir/proot/<abi>/ │   prebuilt proot tree
-│  ProotRunner       ──► start-parrot.sh      │   streams stdout/stderr
-│                          │                  │
-│                          ▼                  │
-│                     proot -r rootfs         │
-│                     bind: /dev /proc /sys   │
-│                     bind: /sdcard /storage  │
-│                          │                  │
-│                          ▼                  │
-│                     Parrot OS userland      │
-└─────────────────────────────────────────────┘
+┌────────────────────────────────────────────────────┐
+│ Parroot (Android app)                              │
+│                                                    │
+│  PreinstallManager ──► filesDir/rootfs/            │   ~73 MB .tar.xz
+│  ProotRuntime      ──► nativeLibraryDir/libproot*  │   prebuilt proot
+│  TerminalSession   ──► start-parrot.sh + PTY       │   interactive shell
+│  xterm.js (WebView) ◄─► raw bytes over the bridge  │   terminal UI
+│                          │                         │
+│                          ▼                         │
+│                     proot -r rootfs                │
+│                     bind: /dev /proc /sys /sdcard  │
+│                          │                         │
+│                          ▼                         │
+│                     Parrot OS userland             │
+└────────────────────────────────────────────────────┘
 ```
 
 ## Features
@@ -47,11 +47,17 @@ flow, with the terminal UI layered on top afterwards.
 - **Universal + per-ABI APKs** — one small APK per CPU, plus a universal one.
 - **Resumable rootfs download** — a 73 MB transfer that gets interrupted picks
   up where it left off instead of starting over.
+- **Real PTY terminal** — `script` inside the guest allocates a real PTY, so
+  bash/readline colours, job control, `vim`, `htop` and friends work. The UI
+  is an offline-bundled xterm.js with JetBrains Mono, a Termux-style
+  extra-keys row (ESC/CTRL/ALT/TAB/arrows) and live PTY resizing.
+- **Long-press options sheet** — keep screen on, toggle extra keys / dock,
+  font size, clear terminal, restart session, diagnostics, reinstall rootfs.
 - **Storage permission gate** — on first launch the app asks for storage
   access before anything else; refuse it and the app closes instead of
   half-working.
-- **Live log** — every stage (download %, extract size, proot output, exit
-  code) streams into an on-screen console.
+- **Session survival** — foreground service + wakelock, with a notification
+  toggle to release/hold the wakelock and a Stop button.
 
 ## Supported architectures
 
@@ -74,8 +80,11 @@ runtime, so the universal APK behaves exactly like the matching split one.
 3. Install it. On first launch the app requests **All files access**
    (`MANAGE_EXTERNAL_STORAGE`) because proot bind-mounts `/sdcard`.
    Denying it exits the app.
-4. Press **Preinstall Rootfs** and wait for the download + extract.
-5. Press **Tes Proot** — you should see `uname -a` and `/etc/os-release`.
+4. On the install screen press **Install Rootfs** and wait for the download
+   + extract (progress and live log are shown).
+5. The terminal opens automatically — you are at a Parrot bash prompt.
+   Long-press the terminal (or tap **⋮**) for options; **Diagnostics log →
+   Test proot** still runs the quick `uname -a` / `/etc/os-release` check.
 
 ## Permissions
 
@@ -84,9 +93,12 @@ runtime, so the universal APK behaves exactly like the matching split one.
 | `INTERNET` | Download the Parrot rootfs. |
 | `MANAGE_EXTERNAL_STORAGE` | Bind `/sdcard` and `/storage` into the Linux filesystem. Without it, the app exits on launch. |
 | `READ/WRITE_EXTERNAL_STORAGE` | Same purpose, Android 10 and older. |
+| `WAKE_LOCK` | Hold a partial wakelock so the session survives screen-off. |
+| `POST_NOTIFICATIONS` | Show the foreground-service notification (toggle wakelock / stop) on Android 13+. |
+| `FOREGROUND_SERVICE` (+ `SPECIAL_USE`) | Keep the proot process alive in the background. |
+| `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | Ask to be exempt from Doze so the session is not suspended when the screen is off. |
 
-No other permissions are requested. Nothing leaves the device except the
-rootfs download.
+Nothing leaves the device except the rootfs download.
 
 ## Building from source
 
@@ -117,16 +129,22 @@ network access for the proot download step.
 
 ```
 app/src/main/java/my/parroot/tool/
-├── MainActivity.kt            permission gate + buttons + console
+├── MainActivity.kt            permission gate, install screen, terminal UI, menu
 ├── abi/AbiCatalog.kt          single source of truth for every ABI
+├── service/ParrootService.kt  foreground service + wakelock notification
+├── ui/AppPrefs.kt             terminal/UI preferences (font, layout, screen on)
 └── proot/
     ├── PreinstallManager.kt   rootfs download (resumable) + extract
     ├── ProotRuntime.kt        locates proot + loader in nativeLibraryDir
-    ├── ProotRunner.kt         runs a command, streams its output
+    ├── ProotRunner.kt         starts/runs proot processes
+    ├── TerminalSession.kt     interactive PTY session + resize plumbing
     ├── TarExtractor.kt        ustar/GNU/pax tar reader (hand-written)
     └── ArchiveExtractor.kt    gzip / xz container sniffing
 app/src/main/assets/
-└── start-parrot.sh            proot launch wrapper
+├── start-parrot.sh            proot launch wrapper (runs proot from native dir)
+├── parroot-session.sh         guest-side PTY launcher (`script`) + resize watcher
+└── terminal/                  offline xterm.js terminal UI (xterm.js, fit addon,
+                               JetBrains Mono fonts, index.html, app.js)
 app/src/main/jniLibs/<abi>/    proot toolchain as lib*.so (filled in by CI)
 ```
 
@@ -147,3 +165,8 @@ creates links through `android.system.Os`.
   — prebuilt, relocatable proot trees for Android, used for all four ABIs.
 - [EXALAB/AnLinux-Resources](https://github.com/EXALAB/AnLinux-Resources) —
   the Parrot OS rootfs archives.
+- [xterm.js](https://xtermjs.org/) (MIT) and
+  [@xterm/addon-fit](https://github.com/xtermjs/xterm.js) — terminal emulator
+  bundled offline in `assets/terminal/`.
+- [JetBrains Mono](https://www.jetbrains.com/lp/mono/) (OFL) — bundled
+  terminal font.

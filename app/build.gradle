@@ -92,6 +92,12 @@ android {
             excludes += ['META-INF/*.version']
         }
     }
+
+    androidResources {
+        // Keep the bundled terminal font uncompressed so the WebView can
+        // load it via file:///android_asset.
+        noCompress += ['ttf']
+    }
 }
 
 dependencies {

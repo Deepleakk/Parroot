@@ -139,11 +139,23 @@ done
 
 # Prepend the proot options: every word on the right of `set --` is expanded
 # first, so the guest command words kept in "$@" end up after the options.
-set -- -r "$ROOTFS_DIR" -0 -w /root \
+set -- --kill-on-exit -r "$ROOTFS_DIR" -0 -w /root \
        -b /dev -b /proc -b /sys -b /system \
        -b "$TMP_DIR" -b "$ROOTFS_DIR" \
        $STORAGE_BINDS \
        "$@"
+
+# Interactive terminal sessions set PARROOT_EXEC=1: replace this shell with
+# proot so killing our process kills proot (and --kill-on-exit then reaps all
+# guest tracees). The diagnostics below stay available for runCommand.
+if [ "$PARROOT_EXEC" = "1" ]; then
+    unset PARROOT_EXEC
+    if [ "$USE_LINKER" -eq 1 ]; then
+        exec "$PROOT_CMD" "$PROOT_BIN" "$@"
+    else
+        exec ./"$PROOT_NAME" "$@"
+    fi
+fi
 
 if [ "$USE_LINKER" -eq 1 ]; then
     "$PROOT_CMD" "$PROOT_BIN" "$@"
