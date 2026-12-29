@@ -97,6 +97,12 @@ fi
 USE_LINKER=0
 PROOT_VERSION=$(./"$PROOT_NAME" --version 2>&1)
 PROBE=$?
+# The probe's output is captured, so a real exec error would otherwise be
+# swallowed - surface it, it carries the errno that explains the failure.
+if [ "$PROBE" -ne 0 ] && [ -n "$PROOT_VERSION" ]; then
+    echo "[..] probe output (exit $PROBE):" >&2
+    echo "$PROOT_VERSION" | sed -n '1,4p' >&2
+fi
 if [ "$PROBE" -eq 126 ] || [ "$PROBE" -eq 127 ]; then
     echo "[..] direct exec failed (exit $PROBE), retrying via the system linker" >&2
     if [ -x /system/bin/linker64 ]; then
@@ -142,10 +148,17 @@ else
 fi
 RC=$?
 
-if [ "$RC" -eq 126 ] || [ "$RC" -eq 127 ]; then
-    echo "[ERR] proot could not be executed (exit $RC)" >&2
-    echo "       cwd:  $(pwd)" >&2
-    echo "       tree: $(ls -l "$PROOT_DIR" 2>&1)" >&2
-    echo "       interp: $(ls -l "$PROOT_DIR/../libexec/proot/" 2>&1)" >&2
+if [ "$RC" -ne 0 ]; then
+    echo "[ERR] proot exited with $RC" >&2
+    echo "       cwd:   $(pwd)" >&2
+    echo "       tree:  $(ls -l "$PROOT_DIR" 2>&1)" >&2
+    echo "       interp:$(ls -l "$PROOT_DIR/../libexec/proot/" 2>&1)" >&2
+    # proot reports the *guest* path it failed on, which says nothing about
+    # what is really on disk. Look at the rootfs directly - no proot needed.
+    echo "       /bin:      $(ls -ld "$ROOTFS_DIR/bin" 2>&1)" >&2
+    echo "       bin/sh:    $(ls -l "$ROOTFS_DIR/bin/sh" 2>&1)" >&2
+    echo "       usr/bin/sh:$(ls -l "$ROOTFS_DIR/usr/bin/sh" 2>&1)" >&2
+    echo "       loader:    $(ls -l "$ROOTFS_DIR/lib"/ld-*.so* "$ROOTFS_DIR/lib/aarch64-linux-gnu"/ld-*.so* 2>&1 | head -4)" >&2
+    echo "       rootfs top:$(ls "$ROOTFS_DIR" 2>&1 | head -12)" >&2
 fi
 exit "$RC"

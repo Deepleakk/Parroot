@@ -23,7 +23,7 @@
             android:layout_height="wrap_content"
             android:layout_marginStart="8dp"
             android:layout_weight="1"
-            android:text="Tes Proot" />
+            android:text="Test Proot" />
     </LinearLayout>
 
     <TextView
@@ -49,7 +49,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:fontFamily="monospace"
-            android:text="Siap.\n"
+            android:text="Ready.\n"
             android:textColor="#EAEAEA"
             android:textSize="13sp" />
     </ScrollView>
