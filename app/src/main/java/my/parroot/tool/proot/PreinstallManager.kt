@@ -82,10 +82,10 @@ class PreinstallManager(private val context: Context) {
             val archive = File(downloadDir, source.fileName)
             download(source.url, archive) { written, total ->
                 val percent = if (total > 0) ((written * 100) / total).toInt() else null
-                onProgress(InstallProgress("Mengunduh ${source.label}", percent))
+                onProgress(InstallProgress("Downloading ${source.label}", percent))
             }
 
-            onProgress(InstallProgress("Mengekstrak ${source.label}", null))
+            onProgress(InstallProgress("Extracting ${source.label}", null))
             val staging = File(context.filesDir, "rootfs.new")
             deleteRecursively(staging)
             staging.mkdirs()
@@ -95,30 +95,30 @@ class PreinstallManager(private val context: Context) {
                 extractedBytes = bytes
                 onProgress(
                     InstallProgress(
-                        "Mengekstrak ${source.label} - ${mb(bytes)} MB",
+                        "Extracting ${source.label} - ${mb(bytes)} MB",
                         null
                     )
                 )
             }
             if (extractedBytes > 0) {
-                onProgress(InstallProgress("Mengekstrak ${source.label} - selesai", null))
+                onProgress(InstallProgress("Extracting ${source.label} - done", null))
             }
 
             val normalised = normaliseRootfs(staging)
             if (!looksLikeRootfs(normalised)) {
                 deleteRecursively(staging)
                 return@withContext StepResult.Error(
-                    "Hasil ekstrak bukan rootfs yang valid (bin/sh tidak ada)"
+                    "Extracted output is not a valid rootfs (bin/sh missing)"
                 )
             }
 
-            onProgress(InstallProgress("Menyelesaikan instalasi", null))
+            onProgress(InstallProgress("Finishing installation", null))
             File(normalised, MARKER_NAME).writeText(abi)
 
             deleteRecursively(rootfsDir)
             if (!normalised.renameTo(rootfsDir)) {
                 deleteRecursively(staging)
-                return@withContext StepResult.Error("Gagal memindahkan rootfs ke ${rootfsDir.path}")
+                return@withContext StepResult.Error("Failed to move the rootfs to ${rootfsDir.path}")
             }
 
             archive.delete()

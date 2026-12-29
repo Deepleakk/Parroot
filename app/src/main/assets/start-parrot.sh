@@ -3,51 +3,123 @@
 #
 # Invoked by ProotRunner as:
 #   start-parrot.sh <proot-binary> <rootfs-dir> <tmp-dir> [command...]
-set -e
+#
+# Deliberately NOT `set -e`: the proot invocation below is checked and its
+# exit code is propagated as our own, and a retry path has to survive it.
 
 PROOT_BIN="$1"
 ROOTFS_DIR="$2"
 TMP_DIR="$3"
 shift 3
 
-if [ ! -x "$PROOT_BIN" ]; then
-    echo "[ERR] proot tidak bisa dieksekusi: $PROOT_BIN" >&2
+# The guest command. No command given -> interactive login shell, the same
+# default a terminal app would use. These words stay at the tail of "$@"
+# while the proot options are prepended further down.
+if [ "$#" -eq 0 ]; then
+    set -- /bin/bash -l
+fi
+
+if [ ! -e "$PROOT_BIN" ]; then
+    echo "[ERR] proot binary not found: $PROOT_BIN" >&2
     exit 127
 fi
 if [ ! -d "$ROOTFS_DIR" ]; then
-    echo "[ERR] rootfs tidak ditemukan: $ROOTFS_DIR" >&2
+    echo "[ERR] rootfs not found: $ROOTFS_DIR" >&2
+    echo "       run the Preinstall step first" >&2
     exit 127
 fi
 
-mkdir -p "$TMP_DIR"
+mkdir -p "$TMP_DIR" || exit 127
 mkdir -p "$ROOTFS_DIR/root" "$ROOTFS_DIR/tmp" "$ROOTFS_DIR/dev" \
-         "$ROOTFS_DIR/proc" "$ROOTFS_DIR/sys"
+         "$ROOTFS_DIR/proc" "$ROOTFS_DIR/sys" || exit 127
 
 export PROOT_TMP_DIR="$TMP_DIR"
 
-# Default to an interactive login shell, same as a terminal app would.
-CMD="/bin/bash -l"
-if [ "$#" -gt 0 ]; then
-    CMD="$*"
+# ---------------------------------------------------------------------------
+# Working directory
+#
+# PRoot's PT_INTERP is the absolute /system/bin/linker64, so nothing here
+# depends on the cwd - but ProcessBuilder starts this script at "/" and the
+# tree is laid out as root/bin/proot next to root/libexec/proot/*, so running
+# from the binary's own directory keeps every relative path in the tree
+# (and any future relative interpreter) resolvable. Harmless, and it makes
+# the diagnostics below point at real paths.
+# ---------------------------------------------------------------------------
+PROOT_DIR=$(dirname "$PROOT_BIN")
+PROOT_NAME=$(basename "$PROOT_BIN")
+cd "$PROOT_DIR" || {
+    echo "[ERR] cannot enter $PROOT_DIR" >&2
+    exit 127
+}
+
+# Safety net. TarExtractor already chmods from the tar header, and
+# ProotRuntime re-runs repairPermissions() on every launch, but the cost of
+# three chmods is nothing next to the cost of an unreadable/unexecutable
+# binary: execve opens the file O_RDONLY, so a missing read bit yields
+# EACCES - reported as exit 126, "Permission denied".
+chmod 755 "$PROOT_NAME" \
+          "$PROOT_DIR/../libexec/proot/loader" \
+          "$PROOT_DIR/../libexec/proot/loader32" 2>/dev/null
+
+if [ ! -x "$PROOT_NAME" ]; then
+    echo "[ERR] proot is not executable: $PROOT_DIR/$PROOT_NAME" >&2
+    ls -l "$PROOT_DIR" >&2
+    exit 126
+fi
+
+# Probe once so a blocked direct exec can fall back to the system linker,
+# which loads the binary itself and ignores PT_INTERP entirely (this is the
+# same trick used to run bionic ELFs whose interpreter is missing).
+PROOT_CMD="$PROOT_NAME"
+PROOT_VERSION=$("$PROOT_NAME" --version 2>&1)
+PROBE=$?
+if [ "$PROBE" -eq 126 ] || [ "$PROBE" -eq 127 ]; then
+    echo "[..] direct exec failed (exit $PROBE), retrying via the system linker" >&2
+    if [ -x /system/bin/linker64 ]; then
+        PROOT_CMD=/system/bin/linker64
+    elif [ -x /system/bin/linker ]; then
+        PROOT_CMD=/system/bin/linker
+    else
+        echo "[ERR] proot cannot be executed on this device (exit $PROBE)" >&2
+        echo "       tree: $(ls -l "$PROOT_DIR" 2>&1)" >&2
+        exit "$PROBE"
+    fi
+fi
+PROOT_INFO=$(echo "$PROOT_VERSION" | sed -n '/built-in accelerators/p')
+if [ -n "$PROOT_INFO" ]; then
+    echo "[..] $PROOT_INFO"
+else
+    echo "[..] proot exec OK"
 fi
 
 # Only bind paths that exist on this device; a missing bind makes proot abort.
-BINDS=""
-for HOST_DIR in /dev /proc /sys /system /storage /sdcard; do
+# /storage and /sdcard are optional, everything else is always there.
+STORAGE_BINDS=""
+for HOST_DIR in /storage /sdcard; do
     if [ -d "$HOST_DIR" ]; then
-        BINDS="$BINDS -b $HOST_DIR"
+        STORAGE_BINDS="$STORAGE_BINDS -b $HOST_DIR"
     fi
 done
 
-# The environment is set inside the guest by the login shell itself, so we do
-# not depend on /usr/bin/env existing in the rootfs.
-exec "$PROOT_BIN" \
-    -r "$ROOTFS_DIR" \
-    -0 \
-    -w /root \
-    $BINDS \
-    --link2symlink \
-    /bin/sh -c 'export HOME=/root TERM=xterm-256color LANG=C.UTF-8
-PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-export PATH
-exec /bin/sh -c "$1"' sh "$CMD"
+# Prepend the proot options: every word on the right of `set --` is expanded
+# first, so the guest command words kept in "$@" end up after the options.
+set -- -r "$ROOTFS_DIR" -0 -w /root \
+       -b /dev -b /proc -b /sys -b /system \
+       -b "$TMP_DIR" -b "$ROOTFS_DIR" \
+       $STORAGE_BINDS \
+       "$@"
+
+if [ "$PROOT_CMD" = "$PROOT_NAME" ]; then
+    "$PROOT_CMD" "$@"
+else
+    "$PROOT_CMD" "$PROOT_BIN" "$@"
+fi
+RC=$?
+
+if [ "$RC" -eq 126 ] || [ "$RC" -eq 127 ]; then
+    echo "[ERR] proot could not be executed (exit $RC)" >&2
+    echo "       cwd:  $(pwd)" >&2
+    echo "       tree: $(ls -l "$PROOT_DIR" 2>&1)" >&2
+    echo "       interp: $(ls -l "$PROOT_DIR/../libexec/proot/" 2>&1)" >&2
+fi
+exit "$RC"

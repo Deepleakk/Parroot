@@ -73,18 +73,18 @@ class ProotRuntime(private val context: Context) {
         if (abi == AbiCatalog.UNKNOWN) {
             return State.Failed(
                 abi,
-                "CPU tidak didukung. Perangkat: " +
+                "Unsupported CPU. Device reports: " +
                     allDeviceAbis() +
-                    " | yang tersedia: ${AbiCatalog.supportedListText()}"
+                    " | available: ${AbiCatalog.supportedListText()}"
             )
         }
 
         val assetPrefix = AbiCatalog.prootAssetPrefix(abi)
-            ?: return State.Failed(abi, "Tidak ada aset PRoot untuk ABI $abi")
+            ?: return State.Failed(abi, "No PRoot asset for ABI $abi")
         val assetPath = resolveAsset(assetPrefix)
             ?: return State.Failed(
                 abi,
-                "Aset PRoot tidak ada untuk $abi (prefix $assetPrefix)"
+                "PRoot asset missing for $abi (prefix $assetPrefix)"
             )
 
         val dir = treeDir(abi)
@@ -95,6 +95,10 @@ class ProotRuntime(private val context: Context) {
         val loader = File(dir, "root/libexec/proot/loader")
 
         if (marker.isFile && binary.isFile) {
+            // Re-apply even on an already-installed tree: builds before this
+            // left the binary readable-but-not-executable the other way round,
+            // and the marker would otherwise hide the fix forever.
+            repairPermissions(dir, binary, loader)
             return State.Ready(abi, binary, loader.takeIf { it.isFile }, alreadyInstalled = true)
         }
 
@@ -102,7 +106,7 @@ class ProotRuntime(private val context: Context) {
             extractTree(assetPath, dir, abi, binary, loader)
         } catch (e: Exception) {
             deleteRecursively(dir)
-            State.Failed(abi, "Gagal menyiapkan PRoot ($abi): ${e.message}")
+            State.Failed(abi, "Failed to set up PRoot ($abi): ${e.message}")
         }
     }
 
@@ -115,7 +119,7 @@ class ProotRuntime(private val context: Context) {
     ): State {
         deleteRecursively(dir)
         if (!dir.mkdirs() && !dir.isDirectory) {
-            return State.Failed(abi, "Tidak bisa membuat folder ${dir.path}")
+            return State.Failed(abi, "Cannot create folder ${dir.path}")
         }
 
         val cached = File(context.cacheDir, "proot-$abi.tar.gz")
@@ -125,7 +129,7 @@ class ProotRuntime(private val context: Context) {
             }
             ArchiveExtractor.extract(cached, dir)
         } catch (e: IOException) {
-            return State.Failed(abi, "Ekstrak aset PRoot gagal: ${e.message}")
+            return State.Failed(abi, "Failed to extract the PRoot asset: ${e.message}")
         } finally {
             cached.delete()
         }
@@ -133,14 +137,44 @@ class ProotRuntime(private val context: Context) {
         if (!binary.isFile) {
             return State.Failed(
                 abi,
-                "Aset PRoot tidak memuat root/bin/proot (layout tidak dikenal)"
+                "PRoot asset does not contain root/bin/proot (unknown layout)"
             )
         }
-        binary.setExecutable(true, false)
-        if (loader.isFile) loader.setExecutable(true, false)
+        // One chmod, not File.setExecutable: the tree must be readable as well
+        // as executable, otherwise execve opens the binary O_RDONLY and fails
+        // with EACCES ("Permission denied", exit 126). Directory entries in
+        // the tar are already handled by TarExtractor.applyMode; this only
+        // guarantees the files that have to run.
+        repairPermissions(dir, binary, loader)
 
         File(dir, ".ok").writeText(abi)
         return State.Ready(abi, binary, loader.takeIf { it.isFile }, alreadyInstalled = false)
+    }
+
+    /**
+     * Forces 0755 on the executable, its loader and the directories leading
+     * to them. Cheap (six chmods) and idempotent, so it runs on every launch
+     * and repairs trees extracted by older builds.
+     */
+    private fun repairPermissions(dir: File, binary: File, loader: File) {
+        listOf(binary, loader, File(dir, "root/libexec/proot/loader32"))
+            .filter { it.isFile }
+            .forEach { chmod755(it) }
+        listOf("root", "root/bin", "root/libexec", "root/libexec/proot")
+            .map { File(dir, it) }
+            .filter { it.isDirectory }
+            .forEach { chmod755(it) }
+    }
+
+    /** chmod 0755, swallowing errors: a tree that is already right is fine. */
+    private fun chmod755(target: File) {
+        try {
+            android.system.Os.chmod(target.absolutePath, 0x1ED) // 0755
+        } catch (e: Throwable) {
+            target.setReadable(true, false)
+            target.setWritable(true, false)
+            target.setExecutable(true, false)
+        }
     }
 
     fun deleteRecursively(file: File) {

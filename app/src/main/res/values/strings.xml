@@ -1,17 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Parroot</string>
-    <string name="perm_needed">Butuh izin penyimpanan</string>
-    <string name="perm_denied">Izin ditolak - aplikasi keluar</string>
+    <string name="perm_needed">Storage permission needed</string>
+    <string name="perm_denied">Permission denied - the app will exit</string>
 
-    <string name="notif_channel">Sesi Linux</string>
-    <string name="notif_channel_desc">Notifikasi yang menahan proses Parroot tetap hidup saat layar mati.</string>
-    <string name="notif_title">Parroot berjalan</string>
-    <string name="notif_text">Sesi Linux aktif - layar boleh dimatikan.</string>
-    <string name="notif_stop">Berhenti</string>
+    <string name="notif_channel">Linux session</string>
+    <string name="notif_channel_desc">Notification that keeps the Parroot process alive while the screen is off.</string>
+    <string name="notif_title">Parroot is running</string>
+    <string name="notif_text_held">Session active - wakelock held.</string>
+    <string name="notif_text_released">Session active - wakelock released.</string>
+    <string name="notif_wakelock_release">Release wakelock</string>
+    <string name="notif_wakelock_hold">Hold wakelock</string>
+    <string name="notif_stop">Stop</string>
 
-    <string name="battery_title">Agar sesi tidak mati</string>
-    <string name="battery_message">Android mematikan aplikasi di latar belakang saat layar mati (Doze).\n\nTanpa pengecualian ini, sesi Linux Parroot ikut terhenti begitu layar dimatikan. Beri izin supaya sesi tetap jalan.</string>
-    <string name="battery_allow">Izinkan</string>
-    <string name="battery_skip">Lewati</string>
+    <string name="battery_title">Keep the session alive</string>
+    <string name="battery_message">Android kills background apps while the screen is off (Doze).\n\nWithout this exemption the Parroot Linux session is suspended as soon as the screen turns off. Grant it so the session keeps running.</string>
+    <string name="battery_allow">Allow</string>
+    <string name="battery_skip">Skip</string>
 </resources>

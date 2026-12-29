@@ -1,5 +1,6 @@
 package my.parroot.tool.proot
 
+import android.system.Os
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -309,12 +310,42 @@ class TarExtractor(private val input: InputStream) {
         return current
     }
 
+    /**
+     * Applies the mode from the tar header in ONE chmod.
+     *
+     * This used to be three sequential calls - setReadable, setWritable,
+     * setExecutable - and each of them rewrites the whole permission word,
+     * so the last call wins. A `0755` entry came out as `0111`: no read bit.
+     * `test -x` still passes on that (it only looks at the execute bit), but
+     * execve opens the file O_RDONLY and fails with EACCES, which the shell
+     * reports as exit 126 "Permission denied" - exactly the failure this
+     * app hit on "Tes Proot".
+     *
+     * Owner bits are forced on because the app owns everything it extracts:
+     *  - a file its owner cannot read is useless (and cannot be exec'd),
+     *  - a directory its owner cannot traverse or write blocks extraction,
+     *    since a directory entry is processed *before* its children.
+     * Group/other bits and the setuid/setgid/sticky bits stay as the tar
+     * header says.
+     */
     private fun applyMode(file: File, mode: Long, directory: Boolean) {
-        val owner = ((mode shr 6) and 7).toInt()
-        file.setReadable(true, false) // rootfs must stay readable by the app
-        file.setWritable(owner and 2 != 0, false)
-        file.setExecutable(owner and 1 != 0 || directory, false)
-        if (directory && !file.canExecute()) file.setExecutable(true, false)
+        val perms = (mode and 0xFFFL).toInt().let {
+            if (directory) it or 0x1C0 // 0700 - owner rwx
+            else it or 0x100           // 0400 - owner read
+        }
+        try {
+            Os.chmod(file.absolutePath, perms)
+        } catch (e: Throwable) {
+            try {
+                // Some filesystems reject setuid/setgid/sticky on app data.
+                Os.chmod(file.absolutePath, perms and 0x1FF)
+            } catch (e2: Throwable) {
+                // Last resort: the File API (what this used to be).
+                file.setReadable(true, false)
+                file.setWritable(true, false)
+                file.setExecutable(directory || (mode and 1L) != 0L, false)
+            }
+        }
     }
 
     private fun makeSymlink(linkPath: String, target: File) {

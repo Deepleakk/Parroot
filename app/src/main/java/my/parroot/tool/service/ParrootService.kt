@@ -45,9 +45,15 @@ class ParrootService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopSelf()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            // Independent of Stop: the session keeps running at foreground
+            // priority, only the wakelock is dropped (screen off, device
+            // idle -> the kernel may suspend us). Pressing it again re-takes it.
+            ACTION_WAKELOCK -> toggleWakeLock()
         }
         // Re-shown on every start so the notification reflects the newest state.
         startAsForeground()
@@ -89,14 +95,36 @@ class ParrootService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val held = wakeLock?.isHeld == true
+
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_manage)
             .setContentTitle(getString(R.string.notif_title))
-            .setContentText(getString(R.string.notif_text))
+            .setContentText(
+                getString(if (held) R.string.notif_text_held else R.string.notif_text_released)
+            )
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setContentIntent(openApp)
+
+        // Toggle the wakelock without touching the session itself. Placed
+        // next to Stop so both session controls sit in the same row.
+        val wakelockIntent = Intent(this, ParrootService::class.java).apply {
+            action = ACTION_WAKELOCK
+        }
+        val wakelockPending = PendingIntent.getService(
+            this,
+            2,
+            wakelockIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        builder.addAction(
+            if (held) android.R.drawable.ic_lock_idle_low_battery
+            else android.R.drawable.ic_lock_power_off,
+            getString(if (held) R.string.notif_wakelock_release else R.string.notif_wakelock_hold),
+            wakelockPending
+        )
 
         // The stop action stops the service without killing the activity.
         val stopIntent = Intent(this, ParrootService::class.java).apply {
@@ -131,6 +159,16 @@ class ParrootService : Service() {
         manager.createNotificationChannel(channel)
     }
 
+    /** Drops the wakelock if it is held, takes it back if it is not. */
+    private fun toggleWakeLock() {
+        val current = wakeLock
+        if (current != null && current.isHeld) {
+            current.release()
+        } else {
+            acquireWakeLock()
+        }
+    }
+
     private fun acquireWakeLock() {
         if (wakeLock?.isHeld == true) return
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -146,6 +184,7 @@ class ParrootService : Service() {
         const val CHANNEL_ID = "parroot_session"
         const val NOTIFICATION_ID = 7
         const val ACTION_STOP = "my.parroot.tool.action.STOP"
+        const val ACTION_WAKELOCK = "my.parroot.tool.action.WAKELOCK"
 
         /** True while the service is the foreground service of this process. */
         @Volatile

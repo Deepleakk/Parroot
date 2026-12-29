@@ -71,10 +71,10 @@ class MainActivity : AppCompatActivity() {
         } else {
             tvLog.text = ""
             tvAbi.text = getString(R.string.perm_needed)
-            appendLog("[IZIN] Parroot butuh akses penyimpanan (sdcard).")
-            appendLog("[IZIN] Rootfs dan proot disimpan di penyimpanan aplikasi,")
-            appendLog("[IZIN] dan /sdcard di-mount ke dalam sistem Linux-nya.")
-            appendLog("[IZIN] Kalau izin ditolak, aplikasi akan keluar.")
+            appendLog("[PERM] Parroot needs storage access (sdcard).")
+            appendLog("[PERM] The rootfs and proot live in app-private storage,")
+            appendLog("[PERM] and /sdcard is bind-mounted into the Linux system.")
+            appendLog("[PERM] If the permission is denied the app will exit.")
             requestStorageAccess()
         }
     }
@@ -129,7 +129,7 @@ class MainActivity : AppCompatActivity() {
             REQUEST_STORAGE -> if (hasStorageAccess()) {
                 enterApp()
             } else {
-                exitApp("Izin penyimpanan ditolak.")
+                exitApp("Storage permission denied.")
             }
             // Non-fatal: without it the session notification is invisible on
             // Android 13+, but the service still runs and the wakelock works.
@@ -137,8 +137,8 @@ class MainActivity : AppCompatActivity() {
                 val granted = grantResults.isNotEmpty() &&
                     grantResults[0] == PackageManager.PERMISSION_GRANTED
                 appendLog(
-                    if (granted) "[OK] Izin notifikasi diberikan."
-                    else "[!] Izin notifikasi ditolak - notifikasi tidak akan tampil."
+                    if (granted) "[OK] Notification permission granted."
+                    else "[!] Notification permission denied - the notification will not show."
                 )
                 requestBatteryExemption()
             }
@@ -153,7 +153,7 @@ class MainActivity : AppCompatActivity() {
             if (hasStorageAccess()) {
                 enterApp()
             } else {
-                exitApp("Izin 'All files access' tidak diberikan.")
+                exitApp("'All files access' was not granted.")
             }
         }
         // Returning from the battery-optimisation exemption screen.
@@ -172,13 +172,13 @@ class MainActivity : AppCompatActivity() {
         btnRunProot.isEnabled = true
 
         val abi = AbiCatalog.detected()
-        tvAbi.text = "ABI: $abi\nDidukung: ${AbiCatalog.supportedListText()}"
+        tvAbi.text = "ABI: $abi\nSupported: ${AbiCatalog.supportedListText()}"
 
-        appendLog("[OK] Izin penyimpanan diberikan.")
-        appendLog("Versi: ${versionLabel()}")
-        appendLog("ABI perangkat: $abi")
-        appendLog("APK mendukung: ${AbiCatalog.supportedListText()} (universal termasuk)")
-        appendLog("Rootfs terpasang: ${preinstallManager.isInstalled()}")
+        appendLog("[OK] Storage permission granted.")
+        appendLog("Version: ${versionLabel()}")
+        appendLog("Device ABI: $abi")
+        appendLog("APK covers: ${AbiCatalog.supportedListText()} (universal included)")
+        appendLog("Rootfs installed: ${preinstallManager.isInstalled()}")
 
         btnPreinstall.setOnClickListener { startPreinstall() }
         btnRunProot.setOnClickListener { startProotTest() }
@@ -192,7 +192,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun exitApp(reason: String) {
         appendLog("[ERR] $reason")
-        appendLog("[EXIT] Aplikasi keluar.")
+        appendLog("[EXIT] App exiting.")
         Toast.makeText(this, reason, Toast.LENGTH_LONG).show()
         tvAbi.text = getString(R.string.perm_denied)
         finish()
@@ -216,16 +216,16 @@ class MainActivity : AppCompatActivity() {
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
         ) {
-            appendLog("[IZIN] Parroot butuh izin notifikasi:")
-            appendLog("[IZIN] notifikasi itu yang menahan sesi Linux tetap hidup")
-            appendLog("[IZIN] saat layar mati (wakelock + foreground service).")
+            appendLog("[PERM] Parroot needs the notification permission:")
+            appendLog("[PERM] that notification is what keeps the Linux session")
+            appendLog("[PERM] alive while the screen is off (wakelock + service).")
             ActivityCompat.requestPermissions(
                 this,
                 arrayOf(Manifest.permission.POST_NOTIFICATIONS),
                 REQUEST_NOTIFICATIONS
             )
         } else {
-            appendLog("[OK] Izin notifikasi sudah berjalan.")
+            appendLog("[OK] Notification permission already granted.")
             requestBatteryExemption()
         }
     }
@@ -243,15 +243,15 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        appendLog("[IZIN] Android mematikan aplikasi saat layar mati (Doze).")
-        appendLog("[IZIN] Tanpa pengecualian, sesi Linux ikut mati kena baterai.")
+        appendLog("[PERM] Android kills apps while the screen is off (Doze).")
+        appendLog("[PERM] Without the exemption the Linux session dies with the battery.")
 
         AlertDialog.Builder(this)
             .setTitle(R.string.battery_title)
             .setMessage(R.string.battery_message)
             .setPositiveButton(R.string.battery_allow) { _, _ -> openBatterySettings() }
             .setNegativeButton(R.string.battery_skip) { _, _ ->
-                appendLog("[!] Pengecualian baterai dilewati - sesi bisa mati saat layar mati.")
+                appendLog("[!] Battery exemption skipped - the session may die while the screen is off.")
                 startSessionService()
             }
             .setCancelable(false)
@@ -268,9 +268,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun logBatteryState() {
         if (isIgnoringBatteryOptimizations()) {
-            appendLog("[OK] Pengecualian baterai aktif - sesi aman saat layar mati.")
+            appendLog("[OK] Battery exemption active - the session is safe with the screen off.")
         } else {
-            appendLog("[!] Pengecualian baterai tidak aktif.")
+            appendLog("[!] Battery exemption is NOT active.")
         }
     }
 
@@ -293,7 +293,7 @@ class MainActivity : AppCompatActivity() {
                 )
             } catch (e2: ActivityNotFoundException) {
                 awaitingBatterySettings = false
-                appendLog("[!] Layar pengaturan baterai tidak tersedia di perangkat ini.")
+                appendLog("[!] Battery settings screen is not available on this device.")
                 startSessionService()
             }
         }
@@ -304,7 +304,7 @@ class MainActivity : AppCompatActivity() {
         if (sessionServiceStarted) return
         sessionServiceStarted = true
         ParrootService.start(this)
-        appendLog("[OK] Foreground service aktif (wakelock dipegang).")
+        appendLog("[OK] Foreground service running (wakelock held).")
     }
 
     // ----------------------------------------------------------------- main
@@ -315,7 +315,7 @@ class MainActivity : AppCompatActivity() {
         val abi = AbiCatalog.detected()
         if (abi == AbiCatalog.UNKNOWN) {
             appendLog(
-                "[ERR] Arsitektur perangkat tidak didukung: " +
+                "[ERR] Unsupported device architecture: " +
                     android.os.Build.SUPPORTED_ABIS.joinToString(", ")
             )
             return
@@ -323,13 +323,13 @@ class MainActivity : AppCompatActivity() {
 
         val source = AbiCatalog.rootfs(abi)
         if (source == null) {
-            appendLog("[ERR] Tidak ada URL rootfs untuk ABI $abi.")
+            appendLog("[ERR] No rootfs URL for ABI $abi.")
             return
         }
 
         activeJob = lifecycleScope.launch {
             setButtonsEnabled(false)
-            appendLog("Mulai preinstall untuk ABI: $abi (${source.label})")
+            appendLog("Starting preinstall for ABI: $abi (${source.label})")
             appendLog("URL: ${source.url}")
 
             val result = preinstallManager.installRootfs(abi) { progress ->
@@ -339,7 +339,7 @@ class MainActivity : AppCompatActivity() {
 
             when (result) {
                 is PreinstallManager.StepResult.Success -> {
-                    appendLog("[OK] Rootfs siap di: ${result.rootfsDir.absolutePath}")
+                    appendLog("[OK] Rootfs ready at: ${result.rootfsDir.absolutePath}")
                 }
                 is PreinstallManager.StepResult.Error -> {
                     appendLog("[ERR] ${result.message}")
@@ -355,13 +355,13 @@ class MainActivity : AppCompatActivity() {
         if (guardBusy()) return
 
         if (!preinstallManager.isInstalled()) {
-            appendLog("[ERR] Rootfs belum terpasang. Tekan 'Preinstall Rootfs' dulu.")
+            appendLog("[ERR] Rootfs not installed yet. Press 'Preinstall Rootfs' first.")
             return
         }
 
         activeJob = lifecycleScope.launch {
             setButtonsEnabled(false)
-            appendLog("Menjalankan proot...")
+            appendLog("Running proot...")
 
             prootRunner.runCommand(
                 preinstallManager.rootfsDir,
@@ -374,7 +374,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun guardBusy(): Boolean {
         if (activeJob?.isActive == true) {
-            appendLog("Masih ada proses yang berjalan...")
+            appendLog("Another process is still running...")
             return true
         }
         return false

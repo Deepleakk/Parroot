@@ -45,17 +45,17 @@ class ProotRunner(private val context: Context) {
                 return@flow
             }
             is ProotRuntime.State.Ready -> {
-                val suffix = if (state.alreadyInstalled) "sudah ada" else "diekstrak sekarang"
-                emit("[OK] PRoot ${state.abi} siap ($suffix)")
+                val suffix = if (state.alreadyInstalled) "already present" else "extracted now"
+                emit("[OK] PRoot ${state.abi} ready ($suffix)")
                 if (state.loader == null) {
-                    emit("[WARN] loader proot tidak ditemukan; proot mungkin gagal start")
+                    emit("[WARN] proot loader not found; proot may fail to start")
                 }
                 state.binary
             }
         }
 
         if (!rootfsDir.isDirectory) {
-            emit("[ERR] Rootfs tidak ada di ${rootfsDir.absolutePath}. Preinstall dulu.")
+            emit("[ERR] Rootfs missing at ${rootfsDir.absolutePath}. Run Preinstall first.")
             return@flow
         }
 
@@ -81,6 +81,6 @@ class ProotRunner(private val context: Context) {
         }
 
         val exitCode = process.waitFor()
-        emit("[EXIT] Kode keluar: $exitCode")
+        emit("[EXIT] Exit code: $exitCode")
     }.flowOn(Dispatchers.IO)
 }
