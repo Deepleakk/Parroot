@@ -5,8 +5,14 @@
     <string name="notif_channel">Linux session</string>
     <string name="notif_channel_desc">Notification that keeps the Parroot process alive while the screen is off.</string>
     <string name="notif_title">Parroot is running</string>
-    <string name="notif_text_held">Session active - wakelock held.</string>
-    <string name="notif_text_released">Session active - wakelock released.</string>
+    <plurals name="notif_text_held">
+        <item quantity="one">%d session is running. wakelock held</item>
+        <item quantity="other">%d sessions are running. wakelock held</item>
+    </plurals>
+    <plurals name="notif_text_released">
+        <item quantity="one">%d session is running. wakelock released</item>
+        <item quantity="other">%d sessions are running. wakelock released</item>
+    </plurals>
     <string name="notif_wakelock_release">Release wakelock</string>
     <string name="notif_wakelock_hold">Hold wakelock</string>
     <string name="notif_stop">Stop</string>

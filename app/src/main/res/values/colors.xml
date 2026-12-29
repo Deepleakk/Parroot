@@ -1,15 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="bg">#0B0F14</color>
-    <color name="bg_bar">#10161E</color>
-    <color name="bg_elev">#131B24</color>
-    <color name="bg_key">#16202B</color>
-    <color name="divider">#1D2836</color>
-    <color name="text_primary">#F2F7FB</color>
-    <color name="text_body">#E6EEF7</color>
-    <color name="text_secondary">#7F93A8</color>
-    <color name="accent">#00E676</color>
-    <color name="accent_dim">#0E2F22</color>
-    <color name="danger">#FF5F6D</color>
-    <color name="amber">#FFD166</color>
+    <!-- Gruvbox dark palette: warm brown surfaces with burnt-orange accent. -->
+    <color name="bg">#282828</color>
+    <color name="bg_bar">#1D2021</color>
+    <color name="bg_elev">#32302F</color>
+    <color name="bg_key">#3C3836</color>
+    <color name="divider">#504945</color>
+    <color name="text_primary">#FBF1C7</color>
+    <color name="text_body">#EBDBB2</color>
+    <color name="text_secondary">#BDAE93</color>
+    <!-- Bright Gruvbox orange: neutral #D65D0E fails AA for small text. -->
+    <color name="accent">#FE8019</color>
+    <color name="accent_dim">#4A2A17</color>
+    <!-- Bright red lightened from Gruvbox #FB4934 so 12sp status text passes AA. -->
+    <color name="danger">#FF6250</color>
+    <color name="amber">#FABD2F</color>
 </resources>

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Terminal frame drawn as four bars (no fillType needed on API 21)
+         with the Parroot block cursor inside. -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M3,4H21V6.4H3ZM3,17.6H21V20H3ZM3,4H5.4V20H3ZM18.6,4H21V20H18.6Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M8.8,11.8H12.2A0.8,0.8 0,0 1,13 12.6V14.2A0.8,0.8 0,0 1,12.2 15H8.8A0.8,0.8 0,0 1,8 14.2V12.6A0.8,0.8 0,0 1,8.8 11.8Z" />
+</vector>

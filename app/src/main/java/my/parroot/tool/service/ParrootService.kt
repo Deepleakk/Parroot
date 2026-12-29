@@ -26,8 +26,8 @@ import my.parroot.tool.proot.TerminalSession
  *     "foreground" oomadj bucket, so the kernel leaves us alone.
  *  2. **Doze.** Even an unsuspended process stops getting CPU once the device
  *     is idle, unless the battery-optimisation exemption is granted. The
- *     PARTIAL_WAKE_LOCK held here covers the case where the screen is off but
- *     the device is not yet dozing.
+ *     PARTIAL_WAKE_LOCK is opt-in: it starts released so the notification can
+ *     report "wakelock released" until the user asks to hold it.
  *
  * Starting the service is idempotent: calling [start] while it already runs
  * just bumps the notification.
@@ -41,8 +41,9 @@ class ParrootService : Service() {
     override fun onCreate() {
         super.onCreate()
         createChannel()
+        // Default is released: foreground priority alone is enough for most
+        // sessions, and holding a wakelock burns battery until asked.
         startAsForeground()
-        acquireWakeLock()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -56,6 +57,7 @@ class ParrootService : Service() {
             // priority, only the wakelock is dropped (screen off, device
             // idle -> the kernel may suspend us). Pressing it again re-takes it.
             ACTION_WAKELOCK -> toggleWakeLock()
+            ACTION_REFRESH -> Unit
         }
         // Re-shown on every start so the notification reflects the newest state.
         startAsForeground()
@@ -98,13 +100,13 @@ class ParrootService : Service() {
         )
 
         val held = wakeLock?.isHeld == true
+        val count = TerminalSession.runningCount()
+        val textRes = if (held) R.plurals.notif_text_held else R.plurals.notif_text_released
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_menu_manage)
+            .setSmallIcon(R.drawable.ic_stat_parroot)
             .setContentTitle(getString(R.string.notif_title))
-            .setContentText(
-                getString(if (held) R.string.notif_text_held else R.string.notif_text_released)
-            )
+            .setContentText(resources.getQuantityString(textRes, count, count))
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
@@ -122,13 +124,12 @@ class ParrootService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         builder.addAction(
-            if (held) android.R.drawable.ic_lock_idle_low_battery
-            else android.R.drawable.ic_lock_power_off,
+            if (held) R.drawable.ic_wakelock_release else R.drawable.ic_wakelock_hold,
             getString(if (held) R.string.notif_wakelock_release else R.string.notif_wakelock_hold),
             wakelockPending
         )
 
-        // The stop action stops the service without killing the activity.
+        // The stop action stops the session; the service stops with it.
         val stopIntent = Intent(this, ParrootService::class.java).apply {
             action = ACTION_STOP
         }
@@ -139,7 +140,7 @@ class ParrootService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         builder.addAction(
-            android.R.drawable.ic_delete,
+            R.drawable.ic_stop,
             getString(R.string.notif_stop),
             stopPending
         )
@@ -177,7 +178,7 @@ class ParrootService : Service() {
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Parroot:session").apply {
             setReferenceCounted(false)
             // No timeout on purpose: the lock lives exactly as long as the
-            // service does, and onDestroy releases it.
+            // user leaves it held, and onDestroy releases it.
             acquire()
         }
     }
@@ -187,23 +188,40 @@ class ParrootService : Service() {
         const val NOTIFICATION_ID = 7
         const val ACTION_STOP = "my.parroot.tool.action.STOP"
         const val ACTION_WAKELOCK = "my.parroot.tool.action.WAKELOCK"
+        const val ACTION_REFRESH = "my.parroot.tool.action.REFRESH"
 
         /** True while the service is the foreground service of this process. */
         @Volatile
         var running: Boolean = false
 
         fun start(context: Context) {
-            val intent = Intent(context, ParrootService::class.java)
+            val app = context.applicationContext
+            val intent = Intent(app, ParrootService::class.java)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
+                app.startForegroundService(intent)
             } else {
-                context.startService(intent)
+                app.startService(intent)
             }
             running = true
         }
 
+        /** Rebuilds the notification when the running-session count changes. */
+        fun refresh(context: Context) {
+            if (!running) return
+            val app = context.applicationContext
+            val intent = Intent(app, ParrootService::class.java).apply {
+                action = ACTION_REFRESH
+            }
+            try {
+                app.startService(intent)
+            } catch (e: Exception) {
+                // Service was torn down between the flag check and the call.
+            }
+        }
+
         fun stop(context: Context) {
-            context.stopService(Intent(context, ParrootService::class.java))
+            val app = context.applicationContext
+            app.stopService(Intent(app, ParrootService::class.java))
             running = false
         }
     }

@@ -19,7 +19,7 @@
         tools:ignore="AllFilesAccess" />
 
     <!-- Keep the Linux session alive while the screen is off: the foreground
-         service holds a PARTIAL_WAKE_LOCK for as long as it runs. -->
+         service can hold an opt-in PARTIAL_WAKE_LOCK (released by default). -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- Android 13+: runtime permission for the foreground-service

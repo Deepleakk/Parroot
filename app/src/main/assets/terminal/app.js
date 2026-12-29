@@ -3,17 +3,18 @@
  *
  * Bridges xterm.js (rendered in an Android WebView) and the Kotlin side:
  *   Kotlin -> JS : Parroot.write(base64 bytes), clear, reset, fit, focus,
- *                  setFontSize
+ *                  setFontSize, setCursorBlink, cancelLongPress, clearSelection
  *   JS -> Kotlin : AndroidBridge.ready(cols, rows), input(string),
- *                  resize(cols, rows), copy(string)
+ *                  resize(cols, rows), onLongPress(x, y, text),
+ *                  onSelectionChanged(text), animationsEnabled()
  *
  * Output is passed around as raw bytes (Uint8Array) so UTF-8 sequences split
  * across read() chunks are reassembled by xterm's own UTF-8 decoder.
  *
- * Text selection: long-pressing a word selects it (and can be dragged along
- * the line to extend); releasing copies the selection to the Android
- * clipboard via AndroidBridge.copy(). The options sheet lives behind the
- * toolbar's overflow button, never on a long-press.
+ * Text selection: long-pressing selects the word (or the trimmed line when
+ * the press lands on a separator) and opens the native context bar through
+ * AndroidBridge.onLongPress(); dragging extends the selection. Copy, paste,
+ * session and more... live in that native bar, not in the WebView.
  */
 (function () {
   "use strict";
@@ -21,9 +22,11 @@
   var term = null;
   var fit = null;
   var started = false;
-  var bridge = function () {
+  var cancelTouchTimer = function () {};
+
+  function bridge() {
     return (typeof AndroidBridge !== "undefined") ? AndroidBridge : null;
-  };
+  }
 
   function bytesFromBase64(b64) {
     var bin = atob(b64);
@@ -66,22 +69,29 @@
     return !!ch && !/[\s()\[\]{}'"`,;]/.test(ch);
   }
 
-  // Returns true when a word was found and selected.
+  // Selects the word under the press. If the press lands on whitespace or a
+  // separator, the whole trimmed line is selected so Copy still has a target.
   function beginWordSelection(clientX, clientY) {
     var pos = cellFromPoint(clientX, clientY);
     if (!pos || !pos.text.length) return null;
-    var col = Math.min(pos.col, pos.text.length - 1);
-    if (!isWordChar(pos.text[col])) {
-      return null;
-    }
+    var text = pos.text;
+    var col = Math.min(pos.col, text.length - 1);
     var start = col;
     var end = col;
-    while (start > 0 && isWordChar(pos.text[start - 1])) start--;
-    while (end + 1 < pos.text.length && isWordChar(pos.text[end + 1])) end++;
+    if (isWordChar(text[col])) {
+      while (start > 0 && isWordChar(text[start - 1])) start--;
+      while (end + 1 < text.length && isWordChar(text[end + 1])) end++;
+    } else {
+      start = 0;
+      end = text.length - 1;
+      while (start < text.length && /\s/.test(text[start])) start++;
+      while (end >= 0 && /\s/.test(text[end])) end--;
+      if (start > end) return null;
+    }
     term.select(start, pos.row, end - start + 1);
     return {
       row: pos.row,
-      lineLen: pos.text.length,
+      lineLen: text.length,
       anchorStart: start,
       anchorEnd: end
     };
@@ -101,18 +111,56 @@
       }
     }
 
-    function copySelection() {
-      var text = term ? term.getSelection() : "";
-      if (text) {
-        var b = bridge();
-        if (b) b.copy(text);
+    function reportSelection() {
+      var b = bridge();
+      if (b && b.onSelectionChanged) {
+        b.onSelectionChanged(term ? term.getSelection() : "");
       }
     }
+
+    function setSelection(selectingInfo, pos) {
+      if (!term || !selectingInfo || !pos) return;
+      var anchorRow = selectingInfo.row;
+      var anchorStart = selectingInfo.anchorStart;
+      var anchorEnd = selectingInfo.anchorEnd;
+      var row = pos.row;
+      var col = pos.col;
+      var startRow, startCol, endRow, endCol;
+      if (row < anchorRow || (row === anchorRow && col < anchorStart)) {
+        startRow = row;
+        startCol = col;
+        endRow = anchorRow;
+        endCol = anchorEnd;
+      } else if (row > anchorRow || (row === anchorRow && col > anchorEnd)) {
+        startRow = anchorRow;
+        startCol = anchorStart;
+        endRow = row;
+        endCol = col;
+      } else {
+        startRow = anchorRow;
+        startCol = anchorStart;
+        endRow = anchorRow;
+        endCol = anchorEnd;
+      }
+      var cells = (endRow - startRow) * term.cols + (endCol - startCol) + 1;
+      if (cells > 0) {
+        term.select(startCol, startRow, cells);
+        reportSelection();
+      }
+    }
+
+    cancelTouchTimer = function () {
+      cancelTimer();
+      selecting = null;
+    };
 
     el.addEventListener("touchstart", function (ev) {
       cancelTimer();
       selecting = null;
-      if (ev.touches.length !== 1) return;
+      if (ev.touches.length !== 1) {
+        cancelTouchTimer();
+        return;
+      }
       var t = ev.touches[0];
       downX = t.clientX;
       downY = t.clientY;
@@ -121,26 +169,27 @@
         timer = null;
         if (moved) return;
         selecting = beginWordSelection(downX, downY);
-        if (selecting) {
-          // Clear any leftover selection state when the word isn't found.
-          var b = bridge();
-          if (b && b.haptic) b.haptic();
+        var b = bridge();
+        if (b && b.haptic) b.haptic();
+        var selected = term ? term.getSelection() : "";
+        if (b && b.onLongPress) {
+          b.onLongPress(Math.round(downX), Math.round(downY), selected);
         }
+        if (b && b.onSelectionChanged) b.onSelectionChanged(selected);
       }, 420);
     }, { passive: true });
 
     el.addEventListener("touchmove", function (ev) {
       if (!ev.touches.length) return;
+      if (ev.touches.length > 1) {
+        cancelTouchTimer();
+        return;
+      }
       var t = ev.touches[0];
       if (selecting) {
         ev.preventDefault();
         var pos = cellFromPoint(t.clientX, t.clientY);
-        if (!pos) return;
-        var col = Math.min(pos.col, selecting.lineLen - 1);
-        var start = Math.min(selecting.anchorStart, col);
-        var end = Math.max(selecting.anchorEnd, col);
-        if (end >= selecting.lineLen) end = selecting.lineLen - 1;
-        term.select(start, selecting.row, end - start + 1);
+        if (pos) setSelection(selecting, pos);
         return;
       }
       if (Math.abs(t.clientX - downX) > 10 || Math.abs(t.clientY - downY) > 10) {
@@ -151,16 +200,29 @@
 
     el.addEventListener("touchend", function () {
       cancelTimer();
-      if (selecting) {
-        copySelection();
-        selecting = null;
-      }
+      // Keep the selection and the native bar open; copying is explicit.
+      selecting = null;
     }, { passive: true });
 
     el.addEventListener("touchcancel", function () {
       cancelTimer();
       selecting = null;
     }, { passive: true });
+  }
+
+  function animationsEnabled() {
+    var b = bridge();
+    if (b && b.animationsEnabled) {
+      try {
+        return !!b.animationsEnabled();
+      } catch (e) {
+        /* fall through */
+      }
+    }
+    if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      return false;
+    }
+    return true;
   }
 
   window.Parroot = {
@@ -171,6 +233,7 @@
           term.options.fontSize = opts.fontSize;
           fitNow();
         }
+        term.options.cursorBlink = animationsEnabled();
         return;
       }
 
@@ -179,35 +242,34 @@
         fontSize: opts.fontSize || 13,
         lineHeight: 1.12,
         letterSpacing: 0,
-        cursorBlink: true,
-        cursorStyle: "bar",
-        cursorWidth: 2,
+        cursorBlink: animationsEnabled(),
+        cursorStyle: "block",
         scrollback: 5000,
         allowTransparency: false,
         convertEol: false,
         windowsMode: false,
         theme: {
-          background: "#0b0f14",
-          foreground: "#d7e3ee",
-          cursor: "#00e676",
-          cursorAccent: "#0b0f14",
-          selectionBackground: "rgba(0, 230, 118, 0.35)",
-          black: "#1b222c",
-          red: "#ff5f6d",
-          green: "#4cff8b",
-          yellow: "#ffd166",
-          blue: "#5ab0ff",
-          magenta: "#c792ea",
-          cyan: "#4dd0e1",
-          white: "#d7e3ee",
-          brightBlack: "#5c6b7a",
-          brightRed: "#ff7b86",
-          brightGreen: "#7dffab",
-          brightYellow: "#ffe08a",
-          brightBlue: "#84c5ff",
-          brightMagenta: "#dbb0ff",
-          brightCyan: "#7fe3ef",
-          brightWhite: "#ffffff"
+          background: "#282828",
+          foreground: "#ebdbb2",
+          cursor: "#fe8019",
+          cursorAccent: "#282828",
+          selectionBackground: "rgba(254, 128, 25, 0.28)",
+          black: "#282828",
+          red: "#cc241d",
+          green: "#98971a",
+          yellow: "#d79921",
+          blue: "#458588",
+          magenta: "#b16286",
+          cyan: "#689d6a",
+          white: "#a89984",
+          brightBlack: "#928374",
+          brightRed: "#fb4934",
+          brightGreen: "#b8bb26",
+          brightYellow: "#fabd2f",
+          brightBlue: "#83a598",
+          brightPurple: "#d3869b",
+          brightCyan: "#8ec07c",
+          brightWhite: "#ebdbb2"
         }
       });
 
@@ -240,11 +302,16 @@
       document.addEventListener("contextmenu", function (ev) {
         ev.preventDefault();
       });
+      document.addEventListener("gesturestart", function (ev) {
+        ev.preventDefault();
+      }, { passive: false });
 
       // Typing on the soft keyboard clears any selection, like a real terminal.
       term.onKey(function () {
         if (term.hasSelection && term.hasSelection()) {
           term.clearSelection();
+          var b = bridge();
+          if (b && b.onSelectionChanged) b.onSelectionChanged("");
         }
       });
 
@@ -288,6 +355,20 @@
       if (term && px) {
         term.options.fontSize = px;
         fitNow();
+      }
+    },
+
+    setCursorBlink: function (enabled) {
+      if (term) term.options.cursorBlink = !!enabled;
+    },
+
+    cancelLongPress: function () {
+      cancelTouchTimer();
+    },
+
+    clearSelection: function () {
+      if (term && term.hasSelection && term.hasSelection()) {
+        term.clearSelection();
       }
     },
 

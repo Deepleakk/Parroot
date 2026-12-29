@@ -24,10 +24,12 @@
     width: 100%;
     height: 100%;
     overflow: hidden;
-    background: #0b0f14;
+    background: #282828;
     -webkit-tap-highlight-color: transparent;
     -webkit-user-select: none;
+    -webkit-touch-callout: none;
     user-select: none;
+    overscroll-behavior: none;
   }
   #term {
     position: absolute;
@@ -36,13 +38,13 @@
     right: 0;
     bottom: 0;
     padding: 8px 4px 6px 10px;
-    background: #0b0f14;
+    background: #282828;
   }
   #term .xterm {
     height: 100%;
   }
   .xterm .xterm-viewport {
-    background-color: #0b0f14 !important;
+    background-color: #282828 !important;
     scrollbar-width: none;
   }
   .xterm .xterm-viewport::-webkit-scrollbar {

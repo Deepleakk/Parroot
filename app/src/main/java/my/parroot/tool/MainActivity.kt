@@ -18,6 +18,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.PowerManager
 import android.provider.Settings
+import android.text.format.DateFormat
 import android.util.Base64
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -25,13 +26,13 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.Window
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
-import android.widget.HorizontalScrollView
 import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -52,7 +53,9 @@ import my.parroot.tool.proot.ProotRunner
 import my.parroot.tool.proot.TerminalSession
 import my.parroot.tool.service.ParrootService
 import my.parroot.tool.ui.AppPrefs
+import java.util.Date
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * Entry point and main UI.
@@ -64,12 +67,13 @@ import kotlin.math.abs
  *  2. screenInstall    - shown when the Parrot rootfs is not installed yet:
  *     install button, progress, live log.
  *  3. screenTerminal   - the real thing: xterm.js in a WebView wired to a PTY
- *     inside the guest (TerminalSession), app bar with status dot, dock bar
- *     and extra-keys row.
+ *     inside the guest (TerminalSession), a slim dock with status text and
+ *     two borderless extra-key rows at the bottom.
  *
- * Long-pressing the terminal (or the overflow button) opens a bottom sheet
- * with keep-screen-on, layout toggles, font size, clear/restart, diagnostics,
- * reinstall and about.
+ * Long-pressing terminal text opens a native context bar (copy, paste,
+ * session, more...). Session shows the running session panel; more... opens
+ * the options bottom sheet with keep-screen-on, layout toggles, font size,
+ * clear/restart, diagnostics, reinstall and about.
  */
 class MainActivity : AppCompatActivity() {
 
@@ -91,13 +95,17 @@ class MainActivity : AppCompatActivity() {
     // ------------------------------------------------------------ terminal
     private lateinit var tvStatus: TextView
     private lateinit var terminalView: WebView
-    private lateinit var extraKeysTopScroll: HorizontalScrollView
     private lateinit var extraKeysTopRow: LinearLayout
-    private lateinit var extraKeysScroll: HorizontalScrollView
     private lateinit var extraKeysRow: LinearLayout
-    private lateinit var btnMenu: ImageButton
     private lateinit var btnDockKeyboard: ImageButton
     private lateinit var btnDockRestart: ImageButton
+
+    // Native context bar shown on long-press over the terminal.
+    private lateinit var selectionBar: View
+    private lateinit var selCopy: Button
+    private lateinit var selPaste: Button
+    private lateinit var selSession: Button
+    private lateinit var selMore: Button
 
     // ----------------------------------------------------------- managers
     private lateinit var prefs: AppPrefs
@@ -124,19 +132,41 @@ class MainActivity : AppCompatActivity() {
     private var ctrlKeyView: TextView? = null
     private var altKeyView: TextView? = null
 
+    // Long-press selection and pinch-to-zoom state.
+    private var selectedText = ""
+    private var pinching = false
+    private var pinchBaseDistance = 0f
+    private var pinchBaseFont = 0f
+
     private val logBuffer = StringBuilder()
+
+    private val stopHandler: (TerminalSession) -> Unit = { session ->
+        runOnUiThread {
+            if (!isDestroyed && session === terminalSession) {
+                terminalSession.stop()
+                clearLatches()
+                hideSelectionBar()
+                sessionServiceStarted = false
+                setStatus("stopped", DANGER)
+                jsWrite("\r\n\u001b[38;5;244m[session stopped]\u001b[0m\r\n")
+            }
+        }
+    }
 
     private val sessionListener = object : TerminalSession.Listener {
         override fun onOutput(base64: String) {
-            if (webReady) {
+            if (webReady && !isDestroyed) {
                 terminalView.evaluateJavascript("Parroot.write('$base64')", null)
             }
         }
 
         override fun onExit(exitCode: Int) {
-            // The shell exited: close the app right away instead of showing
-            // a dead terminal. The service is stopped in onDestroy.
+            // The shell exited (typed `exit` or the session died): close the
+            // app right away instead of showing a dead terminal.
             appendLog("[OK] Session ended (exit code $exitCode); closing app.")
+            sessionServiceStarted = false
+            ParrootService.stop(this@MainActivity)
+            hideSelectionBar(clearSelection = false)
             finish()
         }
 
@@ -154,26 +184,29 @@ class MainActivity : AppCompatActivity() {
         prefs = AppPrefs(this)
         preinstallManager = PreinstallManager(this)
         prootRunner = ProotRunner(this)
-        terminalSession = TerminalSession(this)
+        terminalSession = TerminalSession.get(this)
 
         // The notification's Stop action goes through TerminalSession.stopActive().
-        TerminalSession.externalStopHandler = { session ->
-            runOnUiThread {
-                if (!isDestroyed && session === terminalSession) {
-                    terminalSession.stop()
-                    clearLatches()
-                    setStatus("stopped", DANGER)
-                    jsWrite("\r\n\u001b[38;5;244m[session stopped]\u001b[0m\r\n")
-                }
-            }
-        }
+        TerminalSession.externalStopHandler = stopHandler
 
         bindViews()
         setupTerminalWebView()
         setupTerminalTouch()
         setupExtraKeys()
 
-        btnMenu.setOnClickListener { showMenu() }
+        selCopy.setOnClickListener { copySelection() }
+        selPaste.setOnClickListener {
+            hideSelectionBar()
+            pasteFromClipboard()
+        }
+        selSession.setOnClickListener {
+            hideSelectionBar()
+            showSessions()
+        }
+        selMore.setOnClickListener {
+            hideSelectionBar()
+            showMenu()
+        }
         btnDockKeyboard.setOnClickListener { showKeyboard() }
         btnDockRestart.setOnClickListener { restartSession() }
 
@@ -200,13 +233,15 @@ class MainActivity : AppCompatActivity() {
 
         tvStatus = findViewById(R.id.tvStatus)
         terminalView = findViewById(R.id.terminalView)
-        extraKeysTopScroll = findViewById(R.id.extraKeysTopScroll)
         extraKeysTopRow = findViewById(R.id.extraKeysTopRow)
-        extraKeysScroll = findViewById(R.id.extraKeysScroll)
         extraKeysRow = findViewById(R.id.extraKeysRow)
-        btnMenu = findViewById(R.id.btnMenu)
         btnDockKeyboard = findViewById(R.id.btnDockKeyboard)
         btnDockRestart = findViewById(R.id.btnDockRestart)
+        selectionBar = findViewById(R.id.selectionBar)
+        selCopy = findViewById(R.id.selCopy)
+        selPaste = findViewById(R.id.selPaste)
+        selSession = findViewById(R.id.selSession)
+        selMore = findViewById(R.id.selMore)
     }
 
     // ------------------------------------------------------------ permissions
@@ -299,6 +334,14 @@ class MainActivity : AppCompatActivity() {
             awaitingBatterySettings = false
             logBatteryState()
             startSessionService()
+        }
+        // The system "Remove animations" toggle can change while we are
+        // paused; keep the terminal cursor blink in sync with it.
+        if (webReady && isFinishing.not() && !isDestroyed) {
+            terminalView.evaluateJavascript(
+                "Parroot.setCursorBlink(${if (animationsEnabled()) "true" else "false"})",
+                null
+            )
         }
     }
 
@@ -429,18 +472,21 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** Starts the foreground service that holds the wakelock. Idempotent. */
+    /** Starts the foreground service that keeps the session alive. Idempotent. */
     private fun startSessionService() {
         if (sessionServiceStarted) return
         sessionServiceStarted = true
         ParrootService.start(this)
-        appendLog("[OK] Foreground service running (wakelock held).")
+        appendLog("[OK] Foreground service running (wakelock released).")
     }
 
     // ------------------------------------------------------------- install
 
     private fun showInstallScreen() {
         terminalSession.stop()
+        ParrootService.stop(this)
+        sessionServiceStarted = false
+        hideSelectionBar(clearSelection = false)
         screenPermission.visibility = View.GONE
         screenTerminal.visibility = View.GONE
         screenInstall.visibility = View.VISIBLE
@@ -510,6 +556,7 @@ class MainActivity : AppCompatActivity() {
                 when (result) {
                     is PreinstallManager.StepResult.Success -> {
                         appendLog("[OK] Rootfs ready at: ${result.rootfsDir.absolutePath}")
+                        startSessionService()
                         showTerminalScreen()
                     }
                     is PreinstallManager.StepResult.Error -> {
@@ -534,7 +581,7 @@ class MainActivity : AppCompatActivity() {
         screenPermission.visibility = View.GONE
         screenInstall.visibility = View.GONE
         screenTerminal.visibility = View.VISIBLE
-        setStatus("starting…", AMBER)
+        if (terminalSession.isRunning) setStatus("running", ACCENT) else setStatus("starting…", AMBER)
         applyPrefsToUi()
         applyWindowFlags()
 
@@ -543,25 +590,35 @@ class MainActivity : AppCompatActivity() {
             terminalView.loadUrl("file:///android_asset/terminal/index.html")
         } else if (webReady && !terminalSession.isRunning) {
             startSession(lastCols, lastRows)
+        } else if (webReady && terminalSession.isRunning) {
+            terminalSession.attach(sessionListener)
         }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun setupTerminalWebView() {
-        terminalView.setBackgroundColor(Color.parseColor("#0B0F14"))
+        terminalView.setBackgroundColor(Color.parseColor("#282828"))
         terminalView.settings.javaScriptEnabled = true
         terminalView.settings.allowFileAccess = true
         terminalView.settings.domStorageEnabled = false
         terminalView.settings.textZoom = 100
+        // Page zoom is replaced by pinch-to-font-size in setupTerminalTouch().
+        terminalView.settings.setSupportZoom(false)
         terminalView.settings.builtInZoomControls = false
         terminalView.settings.displayZoomControls = false
+        terminalView.settings.useWideViewPort = false
+        terminalView.settings.loadWithOverviewMode = false
         terminalView.isFocusable = true
         terminalView.isFocusableInTouchMode = true
+        // Text selection is driven by xterm.js; suppress the WebView's own
+        // long-press action mode so only the native context bar appears.
+        terminalView.isLongClickable = false
+        terminalView.setOnLongClickListener { true }
         terminalView.addJavascriptInterface(TerminalBridge(), "AndroidBridge")
         terminalView.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                if (!webInited) {
+                if (!webInited && !isDestroyed) {
                     webInited = true
                     view?.evaluateJavascript("Parroot.init({fontSize:${prefs.fontSize}})", null)
                 }
@@ -571,13 +628,22 @@ class MainActivity : AppCompatActivity() {
 
     @SuppressLint("ClickableViewAccessibility")
     private fun setupTerminalTouch() {
-        // Only a short tap is handled here (show the keyboard). Long-press is
-        // left to the WebView so xterm.js can select text and copy it.
+        // Single short tap: hide the context bar and show the keyboard.
+        // Long-press: handled by xterm.js, which selects the word and calls
+        //   AndroidBridge.onLongPress() to open the native context bar.
+        // Two-finger pinch: changes the terminal font size (not page zoom).
         val slop = ViewConfiguration.get(this).scaledTouchSlop
         var downX = 0f
         var downY = 0f
         var downTime = 0L
         var moved = false
+
+        fun pointerDistance(ev: MotionEvent): Float {
+            if (ev.pointerCount < 2) return 0f
+            val dx = (ev.getX(0) - ev.getX(1)).toDouble()
+            val dy = (ev.getY(0) - ev.getY(1)).toDouble()
+            return Math.hypot(dx, dy).toFloat()
+        }
 
         terminalView.setOnTouchListener { _, event ->
             when (event.actionMasked) {
@@ -586,20 +652,74 @@ class MainActivity : AppCompatActivity() {
                     downY = event.y
                     downTime = System.currentTimeMillis()
                     moved = false
+                    pinching = false
+                    false
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    if (event.pointerCount >= 2) {
+                        pinching = true
+                        moved = true
+                        pinchBaseDistance = pointerDistance(event).coerceAtLeast(1f)
+                        pinchBaseFont = prefs.fontSize.toFloat()
+                        if (webReady) {
+                            terminalView.evaluateJavascript("Parroot.cancelLongPress()", null)
+                        }
+                        hideSelectionBar()
+                    }
+                    pinching
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    if (abs(event.x - downX) > slop || abs(event.y - downY) > slop) {
+                    if (pinching) {
+                        val dist = pointerDistance(event)
+                        if (dist > 0f && pinchBaseDistance > 0f) {
+                            val target = (pinchBaseFont * (dist / pinchBaseDistance))
+                                .roundToInt()
+                                .coerceIn(AppPrefs.MIN_FONT_SIZE, AppPrefs.MAX_FONT_SIZE)
+                            if (target != prefs.fontSize) {
+                                prefs.fontSize = target
+                                if (webReady) {
+                                    terminalView.evaluateJavascript("Parroot.setFontSize($target)", null)
+                                }
+                            }
+                        }
+                        true
+                    } else {
+                        if (abs(event.x - downX) > slop || abs(event.y - downY) > slop) {
+                            moved = true
+                        }
+                        false
+                    }
+                }
+                MotionEvent.ACTION_POINTER_UP -> {
+                    if (pinching) {
+                        // Keep ignoring the remaining finger until the whole
+                        // gesture ends; otherwise releasing it looks like a tap.
                         moved = true
+                        true
+                    } else {
+                        false
                     }
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (!moved && System.currentTimeMillis() - downTime < 350) {
-                        showKeyboard()
+                    if (pinching) {
+                        pinching = false
+                        moved = true
+                        true
+                    } else {
+                        if (!moved && System.currentTimeMillis() - downTime < 350) {
+                            if (selectionBar.visibility == View.VISIBLE) hideSelectionBar()
+                            showKeyboard()
+                        }
+                        false
                     }
                 }
+                MotionEvent.ACTION_CANCEL -> {
+                    pinching = false
+                    moved = true
+                    false
+                }
+                else -> false
             }
-            // Let the WebView process scroll, selection and keyboard input.
-            false
         }
     }
 
@@ -621,8 +741,23 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
-        fun copy(text: String) {
-            runOnUiThread { onTermCopy(text) }
+        fun animationsEnabled(): Boolean {
+            return this@MainActivity.animationsEnabled()
+        }
+
+        @JavascriptInterface
+        fun onLongPress(x: Int, y: Int, text: String) {
+            runOnUiThread { showSelectionBar(x.toFloat(), y.toFloat(), text) }
+        }
+
+        @JavascriptInterface
+        fun onSelectionChanged(text: String) {
+            runOnUiThread {
+                selectedText = text
+                if (text.isEmpty() && selectionBar.visibility == View.VISIBLE) {
+                    hideSelectionBar(clearSelection = false)
+                }
+            }
         }
 
         @JavascriptInterface
@@ -631,6 +766,62 @@ class MainActivity : AppCompatActivity() {
                 terminalView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             }
         }
+    }
+
+    private fun animationsEnabled(): Boolean {
+        return Settings.Global.getFloat(
+            contentResolver,
+            Settings.Global.ANIMATOR_DURATION_SCALE,
+            1f
+        ) != 0f
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
+
+    private fun showSelectionBar(pressX: Float, pressY: Float, text: String) {
+        selectedText = text
+        selectionBar.visibility = View.INVISIBLE
+        selectionBar.post {
+            val root = selectionBar.parent as? View ?: return@post
+            val rootLoc = IntArray(2)
+            val termLoc = IntArray(2)
+            root.getLocationOnScreen(rootLoc)
+            terminalView.getLocationOnScreen(termLoc)
+            // WebView touch coordinates are CSS pixels (density-independent);
+            // view locations and the selection bar are in physical pixels.
+            val density = resources.displayMetrics.density
+            val rawX = (termLoc[0] - rootLoc[0]) + pressX * density
+            val rawY = (termLoc[1] - rootLoc[1]) + pressY * density
+            val margin = dp(8)
+            val barWidth = selectionBar.width
+            val barHeight = selectionBar.height
+            val maxX = (root.width - barWidth - margin).coerceAtLeast(margin)
+            val x = (rawX - barWidth / 2f).roundToInt().coerceIn(margin, maxX)
+            var y = (rawY - barHeight - dp(14)).toInt()
+            if (y < margin) y = (rawY + dp(28)).toInt()
+            val maxY = (root.height - barHeight - margin).coerceAtLeast(margin)
+            selectionBar.x = x.toFloat()
+            selectionBar.y = y.coerceIn(margin, maxY).toFloat()
+            selectionBar.visibility = View.VISIBLE
+        }
+    }
+
+    private fun hideSelectionBar(clearSelection: Boolean = true) {
+        if (::selectionBar.isInitialized) selectionBar.visibility = View.GONE
+        selectedText = ""
+        if (clearSelection && webReady && !isDestroyed) {
+            terminalView.evaluateJavascript("Parroot.clearSelection()", null)
+        }
+    }
+
+    private fun copySelection() {
+        val text = selectedText
+        if (text.isEmpty()) {
+            Toast.makeText(this, "Nothing selected", Toast.LENGTH_SHORT).show()
+        } else {
+            onTermCopy(text)
+        }
+        hideSelectionBar()
     }
 
     private fun onTermCopy(text: String) {
@@ -649,10 +840,20 @@ class MainActivity : AppCompatActivity() {
         lastRows = rows
         webReady = true
         appendLog("[TERM] xterm ready (${cols}x${rows})")
-        if (preinstallManager.isInstalled() &&
-            screenTerminal.visibility == View.VISIBLE &&
-            !terminalSession.isRunning
+        if (!preinstallManager.isInstalled() ||
+            screenTerminal.visibility != View.VISIBLE
         ) {
+            return
+        }
+        if (terminalSession.isRunning) {
+            // Activity was recreated while the shell was alive: replay the
+            // retained output instead of starting a brand new session.
+            if (terminalSession.attach(sessionListener)) {
+                terminalSession.resize(preinstallManager.rootfsDir, cols, rows)
+                setStatus("running", ACCENT)
+                appendLog("[OK] Reattached to the running session (${cols}x${rows})")
+            }
+        } else {
             startSession(cols, rows)
         }
     }
@@ -682,8 +883,12 @@ class MainActivity : AppCompatActivity() {
             showInstallScreen()
             return
         }
+        hideSelectionBar()
         terminalSession.stop()
         clearLatches()
+        // If the session was stopped from the notification, the service is
+        // gone too; bring it back with the fresh session.
+        startSessionService()
         if (webReady) {
             terminalView.evaluateJavascript("Parroot.reset()", null)
             startSession(lastCols, lastRows)
@@ -694,6 +899,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun onTermInput(data: String) {
         if (data.isEmpty()) return
+        if (selectionBar.visibility == View.VISIBLE) hideSelectionBar()
         if (!ctrlLatch && !altLatch) {
             terminalSession.writeString(data)
             return
@@ -767,31 +973,31 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun makeKeyView(spec: ExtraKey): Button {
-        val density = resources.displayMetrics.density
-        fun dp(v: Int): Int = (v * density + 0.5f).toInt()
-
         val btn = Button(this).apply {
             text = spec.label
             textSize = 13f
             setAllCaps(false)
-            setTextColor(Color.parseColor("#D7E3EE"))
+            // Pressed, selected (CTRL/ALT latched) and focused keys turn accent
+            // instead of drawing a border or a box around the key.
+            setTextColor(ContextCompat.getColorStateList(this@MainActivity, R.color.key_text)!!)
             gravity = Gravity.CENTER
             typeface = Typeface.MONOSPACE
             background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_key)
-            setPadding(dp(10), 0, dp(10), 0)
-            minWidth = dp(44)
-            minHeight = dp(44)
+            setPadding(dp(2), 0, dp(2), 0)
+            // Equal share of the row: no margins, no separators, no minWidth.
+            minWidth = 0
+            minHeight = 0
             includeFontPadding = false
             stateListAnimator = null
             isClickable = true
             isFocusable = true
-            val lp = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
+            layoutParams = LinearLayout.LayoutParams(
+                0,
+                dp(44),
+                1f
             )
-            lp.marginEnd = dp(6)
-            layoutParams = lp
             setOnClickListener { view ->
+                if (selectionBar.visibility == View.VISIBLE) hideSelectionBar()
                 when (spec.toggle) {
                     TOGGLE_CTRL -> {
                         ctrlLatch = !ctrlLatch
@@ -832,8 +1038,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun applyPrefsToUi() {
         val keysVisibility = if (prefs.showExtraKeys) View.VISIBLE else View.GONE
-        extraKeysTopScroll.visibility = keysVisibility
-        extraKeysScroll.visibility = keysVisibility
+        extraKeysTopRow.visibility = keysVisibility
+        extraKeysRow.visibility = keysVisibility
         if (webReady) {
             terminalView.evaluateJavascript("Parroot.setFontSize(${prefs.fontSize})", null)
         }
@@ -847,12 +1053,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // --------------------------------------------------------------- menu
+    // --------------------------------------------------------------- sheets
 
-    private fun showMenu() {
+    private fun showBottomSheet(layoutRes: Int, setup: (Dialog, View) -> Unit) {
         val dialog = Dialog(this)
-        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
-        val view = layoutInflater.inflate(R.layout.view_sheet_menu, null)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val view = layoutInflater.inflate(layoutRes, null)
         dialog.setContentView(view)
         dialog.show()
 
@@ -874,52 +1080,97 @@ class MainActivity : AppCompatActivity() {
                 view.layoutParams = lp
             }
         }
+        setup(dialog, view)
+    }
 
-        val swKeep = view.findViewById<SwitchCompat>(R.id.swKeepScreenOn)
-        val swExtra = view.findViewById<SwitchCompat>(R.id.swExtraKeys)
-        val tvFont = view.findViewById<TextView>(R.id.tvFontSize)
+    private fun showMenu() {
+        showBottomSheet(R.layout.view_sheet_menu) { dialog, view ->
+            val swKeep = view.findViewById<SwitchCompat>(R.id.swKeepScreenOn)
+            val swExtra = view.findViewById<SwitchCompat>(R.id.swExtraKeys)
+            val tvFont = view.findViewById<TextView>(R.id.tvFontSize)
 
-        swKeep.isChecked = prefs.keepScreenOn
-        swExtra.isChecked = prefs.showExtraKeys
-        tvFont.text = prefs.fontSize.toString()
+            swKeep.isChecked = prefs.keepScreenOn
+            swExtra.isChecked = prefs.showExtraKeys
+            tvFont.text = prefs.fontSize.toString()
 
-        swKeep.setOnCheckedChangeListener { _, checked ->
-            prefs.keepScreenOn = checked
-            applyWindowFlags()
+            swKeep.setOnCheckedChangeListener { _, checked ->
+                prefs.keepScreenOn = checked
+                applyWindowFlags()
+            }
+            swExtra.setOnCheckedChangeListener { _, checked ->
+                prefs.showExtraKeys = checked
+                applyPrefsToUi()
+            }
+            view.findViewById<View>(R.id.btnFontDown).setOnClickListener {
+                changeFontSize(-1, tvFont)
+            }
+            view.findViewById<View>(R.id.btnFontUp).setOnClickListener {
+                changeFontSize(1, tvFont)
+            }
+            view.findViewById<View>(R.id.rowPaste).setOnClickListener {
+                dialog.dismiss()
+                pasteFromClipboard()
+            }
+            view.findViewById<View>(R.id.rowClear).setOnClickListener {
+                terminalView.evaluateJavascript("Parroot.clear()", null)
+                dialog.dismiss()
+            }
+            view.findViewById<View>(R.id.rowRestart).setOnClickListener {
+                dialog.dismiss()
+                restartSession()
+            }
+            view.findViewById<View>(R.id.rowDiagnostics).setOnClickListener {
+                dialog.dismiss()
+                showDiagnostics()
+            }
+            view.findViewById<View>(R.id.rowReinstall).setOnClickListener {
+                dialog.dismiss()
+                confirmReinstall()
+            }
+            view.findViewById<View>(R.id.rowAbout).setOnClickListener {
+                dialog.dismiss()
+                showAbout()
+            }
         }
-        swExtra.setOnCheckedChangeListener { _, checked ->
-            prefs.showExtraKeys = checked
-            applyPrefsToUi()
-        }
-        view.findViewById<View>(R.id.btnFontDown).setOnClickListener {
-            changeFontSize(-1, tvFont)
-        }
-        view.findViewById<View>(R.id.btnFontUp).setOnClickListener {
-            changeFontSize(1, tvFont)
-        }
-        view.findViewById<View>(R.id.rowPaste).setOnClickListener {
-            dialog.dismiss()
-            pasteFromClipboard()
-        }
-        view.findViewById<View>(R.id.rowClear).setOnClickListener {
-            terminalView.evaluateJavascript("Parroot.clear()", null)
-            dialog.dismiss()
-        }
-        view.findViewById<View>(R.id.rowRestart).setOnClickListener {
-            dialog.dismiss()
-            restartSession()
-        }
-        view.findViewById<View>(R.id.rowDiagnostics).setOnClickListener {
-            dialog.dismiss()
-            showDiagnostics()
-        }
-        view.findViewById<View>(R.id.rowReinstall).setOnClickListener {
-            dialog.dismiss()
-            confirmReinstall()
-        }
-        view.findViewById<View>(R.id.rowAbout).setOnClickListener {
-            dialog.dismiss()
-            showAbout()
+    }
+
+    private fun showSessions() {
+        showBottomSheet(R.layout.view_sheet_sessions) { dialog, view ->
+            val summary = view.findViewById<TextView>(R.id.tvSessionSummary)
+            val list = view.findViewById<LinearLayout>(R.id.sessionsList)
+            list.removeAllViews()
+            val info = terminalSession.currentInfo()
+            if (info == null) {
+                summary.text = "No running session."
+            } else {
+                summary.text = "1 session running"
+                val started = DateFormat.getTimeFormat(this).format(Date(info.startedAt))
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(20), dp(8), dp(20), dp(10))
+                }
+                row.addView(TextView(this).apply {
+                    text = "session ${info.number}"
+                    setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_body))
+                    textSize = 15f
+                })
+                row.addView(TextView(this).apply {
+                    text = "bash · ${info.cols}x${info.rows} · started $started"
+                    setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_secondary))
+                    textSize = 12f
+                    setPadding(0, dp(2), 0, 0)
+                })
+                row.addView(TextView(this).apply {
+                    text = info.rootfsPath
+                    setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_secondary))
+                    textSize = 11f
+                    setPadding(0, dp(2), 0, 0)
+                })
+                list.addView(row)
+            }
+            view.findViewById<View>(R.id.rowCloseSessions).setOnClickListener {
+                dialog.dismiss()
+            }
         }
     }
 
@@ -1041,6 +1292,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onBackPressed() {
+        if (selectionBar.visibility == View.VISIBLE) {
+            hideSelectionBar()
+            return
+        }
         val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
         val hidden = imm.hideSoftInputFromWindow(terminalView.windowToken, 0)
         if (hidden) return
@@ -1054,9 +1309,13 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         activeJob?.cancel()
-        TerminalSession.externalStopHandler = null
-        terminalSession.stop()
-        if (sessionServiceStarted) ParrootService.stop(this)
+        if (TerminalSession.externalStopHandler === stopHandler) {
+            TerminalSession.externalStopHandler = null
+        }
+        // Only detach this UI. The session (and its foreground service) keep
+        // running so returning to the app continues the old shell instead of
+        // starting a new one.
+        terminalSession.detach(sessionListener)
         super.onDestroy()
     }
 
@@ -1069,9 +1328,9 @@ class MainActivity : AppCompatActivity() {
         private const val TOGGLE_CTRL = "ctrl"
         private const val TOGGLE_ALT = "alt"
 
-        private val ACCENT = Color.parseColor("#00E676")
-        private val AMBER = Color.parseColor("#FFD166")
-        private val DANGER = Color.parseColor("#FF5F6D")
+        private val ACCENT = Color.parseColor("#FE8019")
+        private val AMBER = Color.parseColor("#FABD2F")
+        private val DANGER = Color.parseColor("#FF6250")
 
         private const val MAX_LOG_CHARS = 64 * 1024
     }

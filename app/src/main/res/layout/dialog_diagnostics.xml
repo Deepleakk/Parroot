@@ -9,7 +9,7 @@
         android:id="@+id/diagScroll"
         android:layout_width="match_parent"
         android:layout_height="320dp"
-        android:background="#070A0E"
+        android:background="@color/bg_bar"
         android:padding="10dp">
 
         <TextView
@@ -17,7 +17,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:fontFamily="monospace"
-            android:textColor="#D7E3EE"
+            android:textColor="@color/text_body"
             android:textIsSelectable="true"
             android:textSize="11sp" />
     </ScrollView>
