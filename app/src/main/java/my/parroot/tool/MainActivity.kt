@@ -134,8 +134,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         override fun onExit(exitCode: Int) {
-            setStatus("session ended (code $exitCode)", DANGER)
-            jsWrite("\r\n\u001b[38;5;244m[session ended · exit code $exitCode]\u001b[0m\r\n")
+            // The shell exited: close the app right away instead of showing
+            // a dead terminal. The service is stopped in onDestroy.
+            appendLog("[OK] Session ended (exit code $exitCode); closing app.")
+            finish()
         }
 
         override fun onError(message: String) {
@@ -1054,6 +1056,7 @@ class MainActivity : AppCompatActivity() {
         activeJob?.cancel()
         TerminalSession.externalStopHandler = null
         terminalSession.stop()
+        if (sessionServiceStarted) ParrootService.stop(this)
         super.onDestroy()
     }
 
