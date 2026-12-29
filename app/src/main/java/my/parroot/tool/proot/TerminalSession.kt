@@ -235,8 +235,8 @@ class TerminalSession private constructor(context: Context) {
             synchronized(lock) {
                 if (gen == generation) {
                     process = null
-                    target = listener
-                    listener = null
+                    target = this@TerminalSession.listener
+                    this@TerminalSession.listener = null
                     pending.reset()
                     flushScheduled = false
                 }
