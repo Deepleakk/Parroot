@@ -72,6 +72,21 @@ cd "$PROOT_DIR" || {
     exit 127
 }
 
+# Where proot finds the stub loader that actually loads guest ELFs.
+#
+# proot looks for `../libexec/proot/loader` relative to its own executable
+# (and/or the cwd) - so when it is started through the system linker (the
+# fallback below) that resolves to /system/libexec/proot/loader, which does
+# not exist. Every execve inside the guest then dies with ENOENT, because a
+# guest binary is a foreign ELF whose interpreter (ld-linux) is not on the
+# Android host: proot reports `execve("/usr/bin/sh"): No such file or
+# directory` even though the file is right there in the rootfs.
+#
+# An absolute path removes both dependencies (cwd and /proc/self/exe).
+# PROOT_LOADER_32 mirrors proot's own default for 32-bit guests.
+export PROOT_LOADER="$PROOT_DIR/../libexec/proot/loader"
+export PROOT_LOADER_32="$PROOT_DIR/../libexec/proot/loader32"
+
 # Safety net. TarExtractor already chmods from the tar header, and
 # ProotRuntime re-runs repairPermissions() on every launch, but the cost of
 # three chmods is nothing next to the cost of an unreadable/unexecutable

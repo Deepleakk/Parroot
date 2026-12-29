@@ -66,16 +66,16 @@ class PreinstallManager(private val context: Context) {
     ): StepResult = withContext(Dispatchers.IO) {
         val source = AbiCatalog.rootfs(abi)
             ?: return@withContext StepResult.Error(
-                "Tidak ada rootfs untuk ABI $abi"
+                "No rootfs available for ABI $abi"
             )
 
         try {
-            onProgress(InstallProgress("Memeriksa ruang penyimpanan", null))
+            onProgress(InstallProgress("Checking free storage", null))
             val free = freeBytes()
             if (free < requiredBytes) {
                 return@withContext StepResult.Error(
-                    "Ruang penyimpanan kurang: ${mb(free)} MB tersedia, " +
-                        "butuh sekitar ${mb(requiredBytes)} MB"
+                    "Not enough storage: ${mb(free)} MB free, " +
+                        "about ${mb(requiredBytes)} MB needed"
                 )
             }
 
@@ -162,10 +162,10 @@ class PreinstallManager(private val context: Context) {
                     dest.delete()
                     continue
                 }
-                throw IOException("HTTP $code saat mengunduh $url")
+                throw IOException("HTTP $code while downloading $url")
             }
 
-            val conn = connection ?: throw IOException("koneksi unduhan hilang")
+            val conn = connection ?: throw IOException("download connection lost")
             val remaining = conn.contentLength.toLong()
             val total = if (remaining > 0) offset + remaining else -1L
             var written = offset
