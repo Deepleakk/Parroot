@@ -2,7 +2,12 @@
 # Launch a command (or an interactive login shell) inside the Parrot rootfs.
 #
 # Invoked by ProotRunner as:
-#   start-parrot.sh <proot-binary> <rootfs-dir> <tmp-dir> [command...]
+#   start-parrot.sh <proot-binary> <rootfs-dir> <tmp-dir> <loader> [command...]
+#
+# <proot-binary> and <loader> live in the app's nativeLibraryDir
+# (/data/app/<pkg>/lib/<abi>/libproot.so, libprootloader.so): Android 10+
+# forbids execve() of files in the app's private data directory, so proot
+# cannot run from filesDir.
 #
 # Deliberately NOT `set -e`: the proot invocation below is checked and its
 # exit code is propagated as our own, and a retry path has to survive it.
@@ -10,7 +15,8 @@
 PROOT_BIN="$1"
 ROOTFS_DIR="$2"
 TMP_DIR="$3"
-shift 3
+LOADER_PATH="$4"
+shift 4
 
 # The guest command. No command given -> interactive login shell, the same
 # default a terminal app would use. These words stay at the tail of "$@"
@@ -55,16 +61,6 @@ mkdir -p "$ROOTFS_DIR/root" "$ROOTFS_DIR/tmp" "$ROOTFS_DIR/dev" \
 
 export PROOT_TMP_DIR="$TMP_DIR"
 
-# ---------------------------------------------------------------------------
-# Working directory
-#
-# PRoot's PT_INTERP is the absolute /system/bin/linker64, so nothing here
-# depends on the cwd - but ProcessBuilder starts this script at "/" and the
-# tree is laid out as root/bin/proot next to root/libexec/proot/*, so running
-# from the binary's own directory keeps every relative path in the tree
-# (and any future relative interpreter) resolvable. Harmless, and it makes
-# the diagnostics below point at real paths.
-# ---------------------------------------------------------------------------
 PROOT_DIR=$(dirname "$PROOT_BIN")
 PROOT_NAME=$(basename "$PROOT_BIN")
 cd "$PROOT_DIR" || {
@@ -74,27 +70,25 @@ cd "$PROOT_DIR" || {
 
 # Where proot finds the stub loader that actually loads guest ELFs.
 #
-# proot looks for `../libexec/proot/loader` relative to its own executable
-# (and/or the cwd) - so when it is started through the system linker (the
-# fallback below) that resolves to /system/libexec/proot/loader, which does
-# not exist. Every execve inside the guest then dies with ENOENT, because a
-# guest binary is a foreign ELF whose interpreter (ld-linux) is not on the
-# Android host: proot reports `execve("/usr/bin/sh"): No such file or
-# directory` even though the file is right there in the rootfs.
-#
-# An absolute path removes both dependencies (cwd and /proc/self/exe).
-# PROOT_LOADER_32 mirrors proot's own default for 32-bit guests.
-export PROOT_LOADER="$PROOT_DIR/../libexec/proot/loader"
-export PROOT_LOADER_32="$PROOT_DIR/../libexec/proot/loader32"
+# proot resolves `../libexec/proot/loader` relative to its own executable, so
+# the loader must be handed over explicitly: it lives next to the binary as
+# libprootloader.so in nativeLibraryDir. This loader is what maps guest
+# binaries (from filesDir, which is not execve-allowed) into the process -
+# without it every guest execve dies with ENOENT ("loader not found") or
+# EACCES. PROOT_LOADER_32 mirrors proot's default for 32-bit guests.
+if [ -n "$LOADER_PATH" ] && [ -f "$LOADER_PATH" ]; then
+    export PROOT_LOADER="$LOADER_PATH"
+    LOADER_DIR=$(dirname "$LOADER_PATH")
+    if [ -f "$LOADER_DIR/libprootloader32.so" ]; then
+        export PROOT_LOADER_32="$LOADER_DIR/libprootloader32.so"
+    fi
+else
+    echo "[WARN] proot loader not given or missing: $LOADER_PATH" >&2
+fi
 
-# Safety net. TarExtractor already chmods from the tar header, and
-# ProotRuntime re-runs repairPermissions() on every launch, but the cost of
-# three chmods is nothing next to the cost of an unreadable/unexecutable
-# binary: execve opens the file O_RDONLY, so a missing read bit yields
-# EACCES - reported as exit 126, "Permission denied".
-chmod 755 "$PROOT_NAME" \
-          "$PROOT_DIR/../libexec/proot/loader" \
-          "$PROOT_DIR/../libexec/proot/loader32" 2>/dev/null
+# Safety net: native libs are extracted 0755 by the package manager, but make
+# sure (chmod on /data/app is read-only for the app, so this may be a no-op).
+chmod 755 "$PROOT_NAME" 2>/dev/null
 
 if [ ! -x "$PROOT_NAME" ]; then
     echo "[ERR] proot is not executable: $PROOT_DIR/$PROOT_NAME" >&2
@@ -103,12 +97,7 @@ if [ ! -x "$PROOT_NAME" ]; then
 fi
 
 # Probe once so a blocked direct exec can fall back to the system linker,
-# which loads the binary itself and ignores PT_INTERP entirely (this is the
-# same trick used to run bionic ELFs whose interpreter is missing).
-#
-# NOTE: the command must be written `./proot`, never bare `proot` - a name
-# without a slash is looked up in $PATH, and there is no proot there, so the
-# probe would report 127 ("not found") and always take the fallback.
+# which loads the binary itself and ignores PT_INTERP entirely.
 USE_LINKER=0
 PROOT_VERSION=$(./"$PROOT_NAME" --version 2>&1)
 PROBE=$?
@@ -167,13 +156,12 @@ if [ "$RC" -ne 0 ]; then
     echo "[ERR] proot exited with $RC" >&2
     echo "       cwd:   $(pwd)" >&2
     echo "       tree:  $(ls -l "$PROOT_DIR" 2>&1)" >&2
-    echo "       interp:$(ls -l "$PROOT_DIR/../libexec/proot/" 2>&1)" >&2
+    echo "       loader:${PROOT_LOADER:-<unset>}" >&2
     # proot reports the *guest* path it failed on, which says nothing about
     # what is really on disk. Look at the rootfs directly - no proot needed.
     echo "       /bin:      $(ls -ld "$ROOTFS_DIR/bin" 2>&1)" >&2
     echo "       bin/sh:    $(ls -l "$ROOTFS_DIR/bin/sh" 2>&1)" >&2
     echo "       usr/bin/sh:$(ls -l "$ROOTFS_DIR/usr/bin/sh" 2>&1)" >&2
-    echo "       loader:    $(ls -l "$ROOTFS_DIR/lib"/ld-*.so* "$ROOTFS_DIR/lib/aarch64-linux-gnu"/ld-*.so* 2>&1 | head -4)" >&2
     echo "       rootfs top:$(ls "$ROOTFS_DIR" 2>&1 | head -12)" >&2
 fi
 exit "$RC"

@@ -99,8 +99,11 @@ cd Parroot
 
 The workflow (`.github/workflows/build.yml`):
 
-1. downloads one prebuilt proot tree per ABI into `app/src/main/assets/proot/`
-   and verifies each contains `root/bin/proot`;
+1. downloads one prebuilt proot tree per ABI and packages it as JNI
+   libraries: `app/src/main/jniLibs/<abi>/libproot.so` (+ `libprootloader.so`,
+   `libprootloader32.so`). They must live in `nativeLibraryDir` because
+   Android 10+ (SELinux W^X) forbids `execve()` of files in the app's private
+   data directory;
 2. provisions Gradle 8.9 and generates the wrapper (`gradle-wrapper.jar` is
    not committed);
 3. runs `./gradlew assembleDebug`, which emits the five split APKs.
@@ -118,13 +121,13 @@ app/src/main/java/my/parroot/tool/
 ├── abi/AbiCatalog.kt          single source of truth for every ABI
 └── proot/
     ├── PreinstallManager.kt   rootfs download (resumable) + extract
-    ├── ProotRuntime.kt        unpacks the bundled proot tree
+    ├── ProotRuntime.kt        locates proot + loader in nativeLibraryDir
     ├── ProotRunner.kt         runs a command, streams its output
     ├── TarExtractor.kt        ustar/GNU/pax tar reader (hand-written)
     └── ArchiveExtractor.kt    gzip / xz container sniffing
 app/src/main/assets/
-├── start-parrot.sh            proot launch wrapper
-└── proot/<abi>.tar.gz         filled in by CI, never committed
+└── start-parrot.sh            proot launch wrapper
+app/src/main/jniLibs/<abi>/    proot toolchain as lib*.so (filled in by CI)
 ```
 
 ### Why a hand-written tar reader?

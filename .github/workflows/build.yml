@@ -43,30 +43,49 @@ jobs:
           packages: "platform-tools"
 
       # The PRoot toolchain is not compiled here: one prebuilt, relocatable
-      # tree per ABI is downloaded into assets/proot/<abi>.tar.gz before the
-      # build, so every APK ships all four (~700 KB) and the app picks the
-      # one matching the device at runtime.
+      # tree per ABI is downloaded before the build.
+      #
+      # They are packaged as JNI libraries (jniLibs/<abi>/lib*.so), NOT as
+      # assets. Since Android 10 SELinux forbids execve() of files in an
+      # app's private data directory (W^X) - running a proot binary unpacked
+      # from assets into filesDir fails with EACCES ("Permission denied")
+      # even at mode 0755. Native libraries are extracted by the package
+      # manager into nativeLibraryDir (/data/app/<pkg>/lib/<abi>/), which the
+      # app IS allowed to execute.
       - name: Download prebuilt PRoot per ABI
         run: |
           set -euo pipefail
           BASE="https://raw.githubusercontent.com/green-green-avk/build-proot-android/master/packages"
-          OUT="app/src/main/assets/proot"
-          mkdir -p "$OUT"
-          mkdir -p "$RUNNER_TEMP/proot-list"
+          OUT="app/src/main/jniLibs"
+          mkdir -p "$OUT" "$RUNNER_TEMP/proot-list"
 
           download() {
             abi="$1"
             file="$2"
             echo "::group::PRoot $abi <- $file"
-            curl -fsSL --retry 3 --retry-delay 2 "$BASE/$file" -o "$OUT/$abi.tar.gz"
-            tar -tzf "$OUT/$abi.tar.gz" > "$RUNNER_TEMP/proot-list/$abi.txt"
+            tmp="$RUNNER_TEMP/proot-$abi"
+            rm -rf "$tmp"
+            mkdir -p "$tmp"
+            curl -fsSL --retry 3 --retry-delay 2 "$BASE/$file" -o "$tmp/tree.tar.gz"
+            tar -tzf "$tmp/tree.tar.gz" > "$RUNNER_TEMP/proot-list/$abi.txt"
             if ! grep -qx 'root/bin/proot' "$RUNNER_TEMP/proot-list/$abi.txt"; then
               echo "::error::Unexpected layout in $file (missing root/bin/proot)"
               cat "$RUNNER_TEMP/proot-list/$abi.txt"
               exit 1
             fi
-            echo "loader present: $(grep -c 'root/libexec/proot' "$RUNNER_TEMP/proot-list/$abi.txt" || true)"
-            ls -l "$OUT/$abi.tar.gz"
+            tar -xzf "$tmp/tree.tar.gz" -C "$tmp"
+            mkdir -p "$OUT/$abi"
+            cp "$tmp/root/bin/proot" "$OUT/$abi/libproot.so"
+            if [ ! -f "$tmp/root/libexec/proot/loader" ]; then
+              echo "::error::No loader in $file"
+              exit 1
+            fi
+            cp "$tmp/root/libexec/proot/loader" "$OUT/$abi/libprootloader.so"
+            if [ -f "$tmp/root/libexec/proot/loader32" ]; then
+              cp "$tmp/root/libexec/proot/loader32" "$OUT/$abi/libprootloader32.so"
+            fi
+            chmod 644 "$OUT/$abi/"*
+            ls -l "$OUT/$abi"
             echo "::endgroup::"
           }
 
@@ -75,7 +94,7 @@ jobs:
           download x86_64       proot-android-x86_64.tar.gz
           download x86          proot-android-i686.tar.gz
 
-          ls -l "$OUT"
+          find "$OUT" -type f | sort
 
       # gradle-wrapper.jar is a binary we do not vendor, so the wrapper is
       # generated here on every run before gradlew is used.
@@ -102,6 +121,12 @@ jobs:
           ls -lh app/build/outputs/apk/debug/
           REL=$(sed -n 's/^parroot\.release=//p' gradle.properties)
           echo "Version: i-love-parrot-v${REL}.${GITHUB_RUN_NUMBER}"
+          # Each split must carry its native PRoot libs; without them the app
+          # cannot start proot at all.
+          for apk in app/build/outputs/apk/debug/*.apk; do
+            echo "== $apk"
+            unzip -l "$apk" | grep -E "lib/.*/libproot" || true
+          done
 
       # Locate the keystore AGP signed with, so it can be committed to the
       # repo and reused by every future build (stable signature = the new APK

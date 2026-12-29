@@ -82,6 +82,12 @@ android {
     }
 
     packaging {
+        // PRoot + its loader are executed from nativeLibraryDir, so the
+        // package manager has to extract the native libs out of the APK
+        // (the AGP 8 default keeps them compressed inside the APK).
+        jniLibs {
+            useLegacyPackaging = true
+        }
         resources {
             excludes += ['META-INF/*.version']
         }

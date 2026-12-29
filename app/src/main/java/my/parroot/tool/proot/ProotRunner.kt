@@ -39,20 +39,14 @@ class ProotRunner(private val context: Context) {
         vararg commandArgs: String
     ): Flow<String> = flow {
         val state = runtime.ensureReady()
-        val prootBin = when (state) {
+        val ready = when (state) {
             is ProotRuntime.State.Failed -> {
                 emit("[ERR] ${state.message}")
                 return@flow
             }
-            is ProotRuntime.State.Ready -> {
-                val suffix = if (state.alreadyInstalled) "already present" else "extracted now"
-                emit("[OK] PRoot ${state.abi} ready ($suffix)")
-                if (state.loader == null) {
-                    emit("[WARN] proot loader not found; proot may fail to start")
-                }
-                state.binary
-            }
+            is ProotRuntime.State.Ready -> state
         }
+        emit("[OK] PRoot ${ready.abi} ready (native lib)")
 
         if (!rootfsDir.isDirectory) {
             emit("[ERR] Rootfs missing at ${rootfsDir.absolutePath}. Run Preinstall first.")
@@ -63,9 +57,10 @@ class ProotRunner(private val context: Context) {
         val args = mutableListOf(
             "/system/bin/sh",
             scriptFile.absolutePath,
-            prootBin.absolutePath,
+            ready.binary.absolutePath,
             rootfsDir.absolutePath,
-            prootTmpDir.absolutePath
+            prootTmpDir.absolutePath,
+            ready.loader.absolutePath
         )
         args.addAll(commandArgs)
 
