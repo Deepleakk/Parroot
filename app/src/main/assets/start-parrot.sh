@@ -19,6 +19,26 @@ if [ "$#" -eq 0 ]; then
     set -- /bin/bash -l
 fi
 
+# A lone argument that contains shell syntax (spaces, &&, |, >, ...) is a
+# command *line*, not a program name: hand it to the guest shell instead of
+# letting proot look for a file literally named "uname -a && cat ...".
+# A real argv array (what the terminal will pass) has no such characters and
+# is still exec'd directly.
+if [ "$#" -eq 1 ]; then
+    case "$1" in
+        *[!A-Za-z0-9_./:@%+=,-]*)
+            set -- /bin/sh -c "$1"
+            ;;
+    esac
+fi
+
+# Android's app process has no PATH to pass on, and proot forwards the
+# environment verbatim (its own error said `$PATH=(null)`). Give the guest
+# the usual Debian/Parrot search path.
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export HOME=/root
+export TERM="${TERM:-xterm-256color}"
+
 if [ ! -e "$PROOT_BIN" ]; then
     echo "[ERR] proot binary not found: $PROOT_BIN" >&2
     exit 127
@@ -70,15 +90,21 @@ fi
 # Probe once so a blocked direct exec can fall back to the system linker,
 # which loads the binary itself and ignores PT_INTERP entirely (this is the
 # same trick used to run bionic ELFs whose interpreter is missing).
-PROOT_CMD="$PROOT_NAME"
-PROOT_VERSION=$("$PROOT_NAME" --version 2>&1)
+#
+# NOTE: the command must be written `./proot`, never bare `proot` - a name
+# without a slash is looked up in $PATH, and there is no proot there, so the
+# probe would report 127 ("not found") and always take the fallback.
+USE_LINKER=0
+PROOT_VERSION=$(./"$PROOT_NAME" --version 2>&1)
 PROBE=$?
 if [ "$PROBE" -eq 126 ] || [ "$PROBE" -eq 127 ]; then
     echo "[..] direct exec failed (exit $PROBE), retrying via the system linker" >&2
     if [ -x /system/bin/linker64 ]; then
         PROOT_CMD=/system/bin/linker64
+        USE_LINKER=1
     elif [ -x /system/bin/linker ]; then
         PROOT_CMD=/system/bin/linker
+        USE_LINKER=1
     else
         echo "[ERR] proot cannot be executed on this device (exit $PROBE)" >&2
         echo "       tree: $(ls -l "$PROOT_DIR" 2>&1)" >&2
@@ -109,10 +135,10 @@ set -- -r "$ROOTFS_DIR" -0 -w /root \
        $STORAGE_BINDS \
        "$@"
 
-if [ "$PROOT_CMD" = "$PROOT_NAME" ]; then
-    "$PROOT_CMD" "$@"
-else
+if [ "$USE_LINKER" -eq 1 ]; then
     "$PROOT_CMD" "$PROOT_BIN" "$@"
+else
+    ./"$PROOT_NAME" "$@"
 fi
 RC=$?
 
