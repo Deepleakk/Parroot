@@ -12,6 +12,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.Typeface
@@ -65,6 +66,8 @@ import androidx.core.widget.TextViewCompat
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import my.parroot.tool.abi.AbiCatalog
@@ -74,6 +77,8 @@ import my.parroot.tool.proot.TerminalSession
 import my.parroot.tool.service.ParrootService
 import my.parroot.tool.ui.AppPrefs
 import my.parroot.tool.ui.ParrootPalette
+import my.parroot.tool.xdis.RfbClient
+import my.parroot.tool.xdis.XdisView
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -131,6 +136,20 @@ class MainActivity : AppCompatActivity() {
     private lateinit var drawerPanel: LinearLayout
     private lateinit var drawerSessionList: LinearLayout
     private lateinit var btnAddSession: TextView
+    private lateinit var btnXdis: TextView
+
+    // ---------------------------------------------------------------- XDis
+    private lateinit var xdisScreen: View
+    private lateinit var xdisView: XdisView
+    private lateinit var xdisStatusPanel: View
+    private lateinit var xdisStatusTitle: TextView
+    private lateinit var xdisStatusSubtitle: TextView
+    private lateinit var xdisStatusLog: TextView
+    private lateinit var xdisStatusScroll: ScrollView
+    private var xdisJob: Job? = null
+    private var xdisClient: RfbClient? = null
+    private var xdisConnected = false
+    private val xdisLog = StringBuilder()
 
     // Framework floating ActionMode shown on long-press over the terminal.
     // selectionRect is the selected area in WebView pixels; the floating bar
@@ -181,6 +200,7 @@ class MainActivity : AppCompatActivity() {
         runOnUiThread {
             if (!isDestroyed) {
                 TerminalSession.stopAll()
+                leaveXdisView()
                 clearLatches()
                 finishSelectionActionMode()
                 sessionServiceStarted = false
@@ -190,24 +210,59 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val activeReplacedHandler: (TerminalSession) -> Unit = { replacement ->
+        val leavingXdis = ::xdisScreen.isInitialized &&
+            xdisScreen.visibility == View.VISIBLE
         finishSelectionActionMode()
         clearLatches()
         resetTerminalThen {
             if (!isDestroyed) {
                 attachActiveSession()
                 appendLog("[OK] Switched to session ${replacement.number}")
+                if (leavingXdis && !replacement.isXdis) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "XDis stopped. Check Diagnostics log.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
             }
         }
     }
 
     private val sessionListener = object : TerminalSession.Listener {
         override fun onOutput(base64: String) {
+            if (TerminalSession.activeSession()?.isXdis == true) {
+                try {
+                    val text = String(Base64.decode(base64, Base64.DEFAULT), Charsets.UTF_8)
+                    appendXdisLog(text)
+                } catch (e: Exception) {
+                    // Ignore malformed chunks; the VNC view still reconnects.
+                }
+            }
             if (webReady && !isDestroyed) {
                 terminalView.evaluateJavascript("Parroot.write('$base64')", null)
             }
         }
 
         override fun onExit(exitCode: Int) {
+            if (xdisScreen.visibility == View.VISIBLE) {
+                // XDis ended (for example package installation failed). Do not
+                // close the app; return to a fresh terminal instead.
+                appendLog("[XDis] Process ended (exit code $exitCode); returning to terminal.")
+                Toast.makeText(
+                    this@MainActivity,
+                    "XDis stopped (exit code $exitCode). Check Diagnostics log.",
+                    Toast.LENGTH_LONG
+                ).show()
+                leaveXdisView()
+                finishSelectionActionMode()
+                clearLatches()
+                sessionServiceStarted = false
+                resetTerminalThen {
+                    if (!isDestroyed) startSession(lastCols, lastRows)
+                }
+                return
+            }
             // The shell exited (typed `exit` or the last session died): close
             // the app right away instead of showing a dead terminal.
             appendLog("[OK] Session ended (exit code $exitCode); closing app.")
@@ -243,6 +298,7 @@ class MainActivity : AppCompatActivity() {
         setupExtraKeys()
         setupSettings()
         setupDrawer()
+        setupXdis()
         applyPaletteTheme()
 
         if (hasStorageAccess()) {
@@ -280,6 +336,15 @@ class MainActivity : AppCompatActivity() {
         drawerPanel = findViewById(R.id.drawerPanel)
         drawerSessionList = findViewById(R.id.drawerSessionList)
         btnAddSession = findViewById(R.id.btnAddSession)
+        btnXdis = findViewById(R.id.btnXdis)
+
+        xdisScreen = findViewById(R.id.xdisScreen)
+        xdisView = findViewById(R.id.xdisView)
+        xdisStatusPanel = findViewById(R.id.xdisStatusPanel)
+        xdisStatusTitle = findViewById(R.id.xdisStatusTitle)
+        xdisStatusSubtitle = findViewById(R.id.xdisStatusSubtitle)
+        xdisStatusLog = findViewById(R.id.xdisStatusLog)
+        xdisStatusScroll = findViewById(R.id.xdisStatusScroll)
     }
 
     // ------------------------------------------------------------ permissions
@@ -1037,6 +1102,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun attachActiveSession() {
         val session = TerminalSession.activeSession() ?: return
+        if (session.isXdis) {
+            enterXdisView(session)
+            return
+        }
+        leaveXdisView()
         if (session.attach(sessionListener)) {
             session.resize(preinstallManager.rootfsDir, lastCols, lastRows)
             appendLog("[OK] Reattached to session ${session.number} (${lastCols}x${lastRows})")
@@ -1051,6 +1121,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun startSession(cols: Int, rows: Int) {
         if (!preinstallManager.isInstalled()) return
+        leaveXdisView()
         lastCols = cols
         lastRows = rows
         startSessionService()
@@ -1094,12 +1165,18 @@ class MainActivity : AppCompatActivity() {
         val target = TerminalSession.findSession(number) ?: return
         finishSelectionActionMode()
         clearLatches()
+        if (target.isXdis) clearXdisLog()
         TerminalSession.detach(sessionListener)
         resetTerminalThen {
             if (isDestroyed) return@resetTerminalThen
             val switched = TerminalSession.switchTo(target, sessionListener)
             if (switched != null) {
-                switched.resize(preinstallManager.rootfsDir, lastCols, lastRows)
+                if (switched.isXdis) {
+                    enterXdisView(switched)
+                } else {
+                    leaveXdisView()
+                    switched.resize(preinstallManager.rootfsDir, lastCols, lastRows)
+                }
                 appendLog("[OK] Switched to session ${switched.number} (${lastCols}x${lastRows})")
             } else {
                 appendLog("[!] Session $number is no longer running.")
@@ -1115,6 +1192,8 @@ class MainActivity : AppCompatActivity() {
         }
         finishSelectionActionMode()
         clearLatches()
+        val wasXdis = TerminalSession.activeSession()?.isXdis == true
+        if (wasXdis) leaveXdisView()
         // If the sessions were stopped from the notification, the service is
         // gone too; bring it back with the fresh session.
         startSessionService()
@@ -1128,9 +1207,183 @@ class MainActivity : AppCompatActivity() {
                 sessionListener
             )
             if (session != null) {
-                appendLog("[OK] Terminal session ${session.number} restarted (${lastCols}x${lastRows})")
+                if (session.isXdis) enterXdisView(session) else leaveXdisView()
+                appendLog("[OK] ${if (session.isXdis) "XDis" else "Terminal"} session ${session.number} restarted (${lastCols}x${lastRows})")
+            } else {
+                leaveXdisView()
             }
         }
+    }
+
+    // ------------------------------------------------------------------ XDis
+
+    private fun setupXdis() {
+        xdisView.onPointer = { mask, x, y -> xdisClient?.sendPointer(mask, x, y) }
+        xdisView.onKeySym = { keysym, down -> xdisClient?.sendKey(keysym, down) }
+        xdisView.onRequestKeyboard = { requestXdisKeyboard() }
+    }
+
+    private fun requestXdisKeyboard() {
+        if (prefs.hideSoftKeyboardWithHardware && isHardwareKeyboardConnected()) return
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        imm.showSoftInput(xdisView, InputMethodManager.SHOW_IMPLICIT)
+    }
+
+    /** XDis button in the drawer: open the X display, creating its session once. */
+    private fun openXdis() {
+        if (!preinstallManager.isInstalled()) {
+            showInstallScreen()
+            return
+        }
+        finishSelectionActionMode()
+        clearLatches()
+        val existing = TerminalSession.findXdisSession()
+        if (existing != null) {
+            if (TerminalSession.activeSession() === existing) {
+                enterXdisView(existing)
+            } else {
+                switchToSession(existing.number)
+            }
+            return
+        }
+        TerminalSession.detach(sessionListener)
+        resetTerminalThen {
+            if (!isDestroyed) startXdisSession()
+        }
+    }
+
+    private fun startXdisSession() {
+        if (!preinstallManager.isInstalled()) return
+        startSessionService()
+        clearXdisLog()
+        xdisStatusTitle.text = "Starting XDis"
+        xdisStatusSubtitle.text = XDIS_START_SUBTITLE
+        xdisStatusPanel.visibility = View.VISIBLE
+        val session = TerminalSession.startNew(
+            preinstallManager.rootfsDir,
+            lastCols,
+            lastRows,
+            sessionListener,
+            xdis = true
+        )
+        if (session != null) {
+            session.rename("Session ${session.number} (XDis)")
+            appendLog("[OK] XDis session ${session.number} started")
+            enterXdisView(session)
+        } else {
+            appendLog("[ERR] XDis failed to start")
+            leaveXdisView()
+        }
+    }
+
+    private fun enterXdisView(session: TerminalSession) {
+        if (!session.isXdis || !session.isRunning) {
+            leaveXdisView()
+            return
+        }
+        finishSelectionActionMode()
+        clearLatches()
+        if (xdisScreen.visibility != View.VISIBLE) {
+            xdisConnected = false
+            xdisStatusPanel.visibility = View.VISIBLE
+            xdisStatusTitle.text =
+                if (xdisLog.isEmpty()) "Starting XDis" else "Waiting for XDis"
+            xdisStatusSubtitle.text =
+                if (xdisLog.isEmpty()) XDIS_START_SUBTITLE
+                else "Waiting for the X server inside Parrot."
+            xdisScreen.visibility = View.VISIBLE
+        }
+        xdisView.scaleMode = prefs.xdisScale
+        xdisView.setBackdropColor(prefs.currentPalette().bg)
+        if (!session.hasListener(sessionListener)) {
+            clearXdisLog()
+            session.attach(sessionListener)
+        }
+        startXdisViewer()
+    }
+
+    private fun leaveXdisView() {
+        stopXdisViewer()
+        if (::xdisView.isInitialized) xdisView.clearFrame()
+        if (::xdisScreen.isInitialized && xdisScreen.visibility != View.GONE) {
+            xdisScreen.visibility = View.GONE
+        }
+    }
+
+    private fun startXdisViewer() {
+        stopXdisViewer()
+        if (xdisScreen.visibility != View.VISIBLE) return
+        val listener = object : RfbClient.Listener {
+            override fun onConnected(bitmap: Bitmap, width: Int, height: Int) {
+                runOnUiThread {
+                    if (isDestroyed || xdisScreen.visibility != View.VISIBLE) return@runOnUiThread
+                    xdisView.scaleMode = prefs.xdisScale
+                    xdisView.setFrameBitmap(bitmap)
+                    xdisConnected = true
+                    xdisStatusPanel.visibility = View.GONE
+                    xdisView.requestFocus()
+                }
+            }
+
+            override fun onFrame(bitmap: Bitmap) {
+                xdisView.notifyFrame()
+            }
+
+            override fun onDisconnected(message: String?) {
+                runOnUiThread {
+                    if (isDestroyed || xdisScreen.visibility != View.VISIBLE) return@runOnUiThread
+                    if (!xdisConnected) {
+                        if (xdisStatusPanel.visibility != View.VISIBLE) return@runOnUiThread
+                        xdisStatusTitle.text = "Waiting for XDis"
+                        xdisStatusSubtitle.text = "Waiting for the X server inside Parrot."
+                        return@runOnUiThread
+                    }
+                    xdisConnected = false
+                    xdisStatusPanel.visibility = View.VISIBLE
+                    xdisStatusTitle.text = "Waiting for XDis"
+                    xdisStatusSubtitle.text = "The X display is reconnecting."
+                    appendLog("[XDis] Display connection lost" + (message?.let { ": $it" } ?: ""))
+                }
+            }
+        }
+        xdisJob = lifecycleScope.launch(Dispatchers.IO) {
+            while (isActive) {
+                val client = RfbClient(XDIS_HOST, XDIS_VNC_PORT, listener)
+                xdisClient = client
+                client.run()
+                if (xdisClient === client) xdisClient = null
+                if (!isActive) break
+                delay(XDIS_RECONNECT_MS)
+            }
+        }
+    }
+
+    private fun stopXdisViewer() {
+        xdisClient?.stop()
+        xdisClient = null
+        xdisJob?.cancel()
+        xdisJob = null
+        xdisConnected = false
+    }
+
+    private fun clearXdisLog() {
+        xdisLog.setLength(0)
+        if (::xdisStatusLog.isInitialized) xdisStatusLog.text = ""
+    }
+
+    private fun appendXdisLog(text: String) {
+        val clean = text
+            .replace("\r\n", "\n")
+            .replace('\r', '\n')
+            .replace(ANSI_ESCAPE_REGEX, "")
+        if (clean.isEmpty()) return
+        xdisLog.append(clean)
+        if (xdisLog.length > XDIS_LOG_MAX) {
+            xdisLog.delete(0, xdisLog.length - XDIS_LOG_MAX)
+        }
+        if (!::xdisStatusLog.isInitialized) return
+        xdisStatusLog.text = xdisLog.toString()
+        xdisStatusScroll.post { xdisStatusScroll.fullScroll(View.FOCUS_DOWN) }
     }
 
     private fun onTermInput(data: String) {
@@ -1472,6 +1725,7 @@ class MainActivity : AppCompatActivity() {
         window.statusBarColor = p.bg
         window.navigationBarColor = p.bg
         terminalView.setBackgroundColor(p.bg)
+        xdisView.setBackdropColor(p.bg)
     }
 
     private fun applyPaletteToWeb() {
@@ -1587,6 +1841,10 @@ class MainActivity : AppCompatActivity() {
             closeDrawer()
             newSession()
         }
+        btnXdis.setOnClickListener {
+            closeDrawer()
+            openXdis()
+        }
         drawerPanel.setOnClickListener { }
     }
 
@@ -1643,10 +1901,14 @@ class MainActivity : AppCompatActivity() {
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 setPadding(dp(22), dp(15), dp(22), dp(15))
-                setTextColor(if (isActive) p.accent else p.textBody)
+                setTextColor(p.textBody)
                 isClickable = true
                 isFocusable = true
-                background = selectableBackground()
+                background = if (isActive) {
+                    GradientDrawable().apply { setColor(p.accentDim) }
+                } else {
+                    selectableBackground()
+                }
                 setOnClickListener {
                     closeDrawer()
                     if (!isActive) switchToSession(info.number)
@@ -1898,54 +2160,6 @@ class MainActivity : AppCompatActivity() {
         val scrollPos = settingsScroll.scrollY
         settingsContent.removeAllViews()
 
-        settingsContent.addView(settingsSection("Appearance", p))
-
-        val fontSizeValue = TextView(this).apply {
-            text = prefs.fontSize.toString()
-            textSize = 15f
-            typeface = Typeface.MONOSPACE
-            gravity = Gravity.CENTER
-            setTextColor(p.accent)
-        }
-        val fontSizeRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(52)
-        }
-        fontSizeRow.addView(TextView(this).apply {
-            text = "Font size"
-            textSize = 15f
-            setTextColor(p.textBody)
-        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        fontSizeRow.addView(makeSmallKeyButton("A−", p) { changeFontSize(-1, fontSizeValue) })
-        fontSizeRow.addView(fontSizeValue, LinearLayout.LayoutParams(dp(46), LinearLayout.LayoutParams.WRAP_CONTENT))
-        fontSizeRow.addView(makeSmallKeyButton("A+", p) { changeFontSize(1, fontSizeValue) })
-        settingsContent.addView(fontSizeRow)
-
-        settingsContent.addView(settingsSubtitle("Color theme", p))
-        for (preset in ParrootPalette.PRESETS) {
-            settingsContent.addView(paletteRow(
-                preset, p, selected = prefs.themeId == preset.id, title = preset.name
-            ) { selectPalette(preset) })
-        }
-        val customPreview = customPalettePreview(p)
-        settingsContent.addView(paletteRow(
-            customPreview, p, selected = prefs.themeId == ParrootPalette.CUSTOM_ID, title = "Custom"
-        ) { showCustomColorsDialog() })
-
-        settingsContent.addView(settingsSubtitle("Terminal font", p))
-        for (opt in FONT_OPTIONS) {
-            val selected = prefs.terminalFont == opt.id
-            val title = if (opt.url == null) "${opt.name} (built in)" else opt.name
-            settingsContent.addView(settingsRow(title, p, checked = selected) {
-                if (!selected) selectFont(opt.id)
-            })
-        }
-        settingsContent.addView(settingsNote(
-            "Other fonts download when selected; the previous custom font file is removed.",
-            p
-        ))
-
         settingsContent.addView(settingsSection("Keyboard", p))
         settingsContent.addView(settingsRow(
             "Extra keys", p, checked = prefs.showExtraKeys
@@ -1994,6 +2208,80 @@ class MainActivity : AppCompatActivity() {
             closeSettings()
             showAbout()
         })
+
+        settingsContent.addView(settingsSection("Display", p))
+        settingsContent.addView(settingsNote(
+            "XDis scale. The first XDis launch installs Xvfb, x11vnc, xterm and Openbox inside Parrot.",
+            p
+        ))
+        for ((id, label) in DISPLAY_SCALE_OPTIONS) {
+            val selected = prefs.xdisScale == id
+            settingsContent.addView(settingsRow(label, p, checked = selected) {
+                if (!selected) {
+                    prefs.xdisScale = id
+                    xdisView.scaleMode = id
+                    renderSettings()
+                }
+            })
+        }
+
+        // Style-only settings stay separated at the bottom of Settings.
+        val styleDivider = View(this).apply {
+            setBackgroundColor(p.line)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(1)
+            ).apply { topMargin = dp(24) }
+        }
+        settingsContent.addView(styleDivider)
+
+        settingsContent.addView(settingsSection("Style", p))
+
+        val fontSizeValue = TextView(this).apply {
+            text = prefs.fontSize.toString()
+            textSize = 15f
+            typeface = Typeface.MONOSPACE
+            gravity = Gravity.CENTER
+            setTextColor(p.accent)
+        }
+        val fontSizeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(52)
+        }
+        fontSizeRow.addView(TextView(this).apply {
+            text = "Font size"
+            textSize = 15f
+            setTextColor(p.textBody)
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        fontSizeRow.addView(makeSmallKeyButton("A−", p) { changeFontSize(-1, fontSizeValue) })
+        fontSizeRow.addView(fontSizeValue, LinearLayout.LayoutParams(dp(46), LinearLayout.LayoutParams.WRAP_CONTENT))
+        fontSizeRow.addView(makeSmallKeyButton("A+", p) { changeFontSize(1, fontSizeValue) })
+        settingsContent.addView(fontSizeRow)
+
+        settingsContent.addView(settingsSubtitle("Color theme", p))
+        for (preset in ParrootPalette.PRESETS) {
+            settingsContent.addView(paletteRow(
+                preset, p, selected = prefs.themeId == preset.id, title = preset.name
+            ) { selectPalette(preset) })
+        }
+        val customPreview = customPalettePreview(p)
+        settingsContent.addView(paletteRow(
+            customPreview, p, selected = prefs.themeId == ParrootPalette.CUSTOM_ID, title = "Custom"
+        ) { showCustomColorsDialog() })
+
+        settingsContent.addView(settingsSubtitle("Terminal font", p))
+        for (opt in FONT_OPTIONS) {
+            val selected = prefs.terminalFont == opt.id
+            val title = if (opt.url == null) "${opt.name} (built in)" else opt.name
+            settingsContent.addView(settingsRow(title, p, checked = selected) {
+                if (!selected) selectFont(opt.id)
+            })
+        }
+        settingsContent.addView(settingsNote(
+            "Other fonts download when selected; the previous custom font file is removed.",
+            p
+        ))
 
         settingsScroll.post { settingsScroll.scrollTo(0, scrollPos) }
     }
@@ -2505,8 +2793,17 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-        val hidden = imm.hideSoftInputFromWindow(terminalView.windowToken, 0)
+        val token = if (xdisScreen.visibility == View.VISIBLE) xdisView.windowToken
+        else terminalView.windowToken
+        val hidden = imm.hideSoftInputFromWindow(token, 0)
         if (hidden) return
+        if (xdisScreen.visibility == View.VISIBLE) {
+            // Back leaves the X display and returns to the terminal. XDis keeps
+            // running in the background so its session can be reopened.
+            val normal = TerminalSession.listInfos().lastOrNull { !it.isXdis }
+            if (normal != null) switchToSession(normal.number) else newSession()
+            return
+        }
         if (screenTerminal.visibility == View.VISIBLE) {
             moveTaskToBack(true)
         } else {
@@ -2517,6 +2814,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         activeJob?.cancel()
+        stopXdisViewer()
         if (TerminalSession.externalStopHandler === stopHandler) {
             TerminalSession.externalStopHandler = null
         }
@@ -2602,5 +2900,21 @@ class MainActivity : AppCompatActivity() {
         private const val MENU_MORE = 4
 
         private const val MAX_LOG_CHARS = 64 * 1024
+
+        private const val XDIS_HOST = "127.0.0.1"
+        private const val XDIS_VNC_PORT = 5901
+        private const val XDIS_RECONNECT_MS = 700L
+        private const val XDIS_LOG_MAX = 6000
+        private const val XDIS_START_SUBTITLE =
+            "XDis starts an X server inside Parrot. The first launch installs Xvfb, x11vnc, xterm and Openbox."
+
+        private val DISPLAY_SCALE_OPTIONS = listOf(
+            AppPrefs.XDIS_SCALE_EXACT to "Exact fit to screen",
+            AppPrefs.XDIS_SCALE_FILL to "Fill screen (crop)",
+            AppPrefs.XDIS_SCALE_STRETCH to "Stretch to fill",
+            AppPrefs.XDIS_SCALE_ACTUAL to "100% (1:1 pixels)"
+        )
+
+        private val ANSI_ESCAPE_REGEX = Regex("\u001B\\[[0-9;?]*[ -/]*[@-~]")
     }
 }

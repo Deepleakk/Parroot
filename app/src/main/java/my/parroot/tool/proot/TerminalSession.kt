@@ -31,7 +31,8 @@ import java.io.IOException
  */
 class TerminalSession private constructor(
     context: Context,
-    val number: Int
+    val number: Int,
+    val isXdis: Boolean
 ) {
 
     interface Listener {
@@ -46,7 +47,8 @@ class TerminalSession private constructor(
         val cols: Int,
         val rows: Int,
         val startedAt: Long,
-        val rootfsPath: String
+        val rootfsPath: String,
+        val isXdis: Boolean
     )
 
     private val appContext = context.applicationContext
@@ -99,7 +101,7 @@ class TerminalSession private constructor(
 
     fun currentInfo(): SessionInfo? {
         if (!isRunning) return null
-        return SessionInfo(number, name, lastCols, lastRows, startedAt, rootfsPath)
+        return SessionInfo(number, name, lastCols, lastRows, startedAt, rootfsPath, isXdis)
     }
 
     private val flushRunnable = Runnable {
@@ -159,8 +161,13 @@ class TerminalSession private constructor(
         }
     }
 
+    /** True when [listener] is already receiving this session's output. */
+    fun hasListener(listener: Listener): Boolean = synchronized(lock) {
+        this.listener === listener
+    }
+
     /** Attaches and replays history unless [listener] is already attached. */
-    private fun attachIfNeeded(listener: Listener): Boolean {
+    fun attachIfNeeded(listener: Listener): Boolean {
         synchronized(lock) {
             if (!isRunning) return false
             if (this.listener === listener) return true
@@ -172,7 +179,13 @@ class TerminalSession private constructor(
      * Starts the proot process for this session. Returns true once the proot
      * process is running; failures are reported through [Listener.onError].
      */
-    fun start(rootfsDir: File, cols: Int, rows: Int, listener: Listener): Boolean {
+    fun start(
+        rootfsDir: File,
+        cols: Int,
+        rows: Int,
+        listener: Listener,
+        xdisMode: Boolean = false
+    ): Boolean {
         val gen = synchronized(lock) {
             val next = ++generation
             history.clear()
@@ -188,30 +201,29 @@ class TerminalSession private constructor(
             next
         }
 
-        val sizeFile = sizeFileFor(rootfsDir)
-        val guestScript = File(rootfsDir, GUEST_SCRIPT_REL)
-        try {
-            sizeFile.parentFile?.mkdirs()
-            writeSizeFile(sizeFile, cols, rows)
-            guestScript.parentFile?.mkdirs()
-            appContext.assets.open("parroot-session.sh").use { input ->
-                guestScript.outputStream().use { output -> input.copyTo(output) }
-            }
-            guestScript.setReadable(true, false)
-        } catch (e: IOException) {
-            notifyError(listener, gen, "Cannot stage guest session script: ${e.message}")
-            return false
-        }
-
         val proc = try {
-            runner.startProcess(
-                rootfsDir,
-                "/bin/sh",
-                GUEST_SCRIPT_PATH,
-                guestSizePath(number)
-            )
+            if (xdisMode) {
+                stageGuestScript(rootfsDir, "parroot-xdis.sh", XDIS_SCRIPT_REL)
+                runner.startProcess(rootfsDir, "/bin/sh", XDIS_SCRIPT_PATH)
+            } else {
+                val sizeFile = sizeFileFor(rootfsDir)
+                sizeFile.parentFile?.mkdirs()
+                writeSizeFile(sizeFile, cols, rows)
+                stageGuestScript(rootfsDir, "parroot-session.sh", GUEST_SCRIPT_REL)
+                runner.startProcess(
+                    rootfsDir,
+                    "/bin/sh",
+                    GUEST_SCRIPT_PATH,
+                    guestSizePath(number)
+                )
+            }
         } catch (e: IOException) {
-            notifyError(listener, gen, e.message ?: "Failed to start proot")
+            notifyError(
+                listener,
+                gen,
+                if (xdisMode) "Cannot start XDis: ${e.message}"
+                else "Cannot stage guest session script: ${e.message}"
+            )
             return false
         }
         process = proc
@@ -341,6 +353,15 @@ class TerminalSession private constructor(
         }
     }
 
+    private fun stageGuestScript(rootfsDir: File, assetName: String, relPath: String) {
+        val guestScript = File(rootfsDir, relPath)
+        guestScript.parentFile?.mkdirs()
+        appContext.assets.open(assetName).use { input ->
+            guestScript.outputStream().use { output -> input.copyTo(output) }
+        }
+        guestScript.setReadable(true, false)
+    }
+
     private fun sizeFileFor(rootfsDir: File): File = File(rootfsDir, sizeFileRel(number))
 
     private fun writeSizeFile(file: File, cols: Int, rows: Int) {
@@ -383,6 +404,8 @@ class TerminalSession private constructor(
         /** Host path inside the rootfs; guest path is /root/.parroot-session.sh. */
         const val GUEST_SCRIPT_REL = "root/.parroot-session.sh"
         private const val GUEST_SCRIPT_PATH = "/root/.parroot-session.sh"
+        const val XDIS_SCRIPT_REL = "root/.parroot-xdis.sh"
+        private const val XDIS_SCRIPT_PATH = "/root/.parroot-xdis.sh"
 
         private const val FLUSH_DELAY_MS = 16L
         private const val REPLAY_CHUNK_BYTES = 32 * 1024
@@ -456,14 +479,15 @@ class TerminalSession private constructor(
             rootfsDir: File,
             cols: Int,
             rows: Int,
-            listener: Listener
+            listener: Listener,
+            xdis: Boolean = false
         ): TerminalSession? {
             val app = synchronized(sessionLock) { application } ?: return null
             val session: TerminalSession
             val previous: TerminalSession?
             synchronized(sessionLock) {
                 nextNumber++
-                session = TerminalSession(app, nextNumber)
+                session = TerminalSession(app, nextNumber, xdis)
                 previous = active
                 // Detach the old UI before the new shell starts so its output
                 // cannot bleed into the freshly reset terminal.
@@ -473,7 +497,7 @@ class TerminalSession private constructor(
                 sessions.add(session)
                 active = session
             }
-            val ok = session.start(rootfsDir, cols, rows, listener)
+            val ok = session.start(rootfsDir, cols, rows, listener, xdis)
             if (!ok) {
                 session.cleanupFailedStart()
                 var restored: TerminalSession? = null
@@ -505,6 +529,7 @@ class TerminalSession private constructor(
             listener: Listener
         ): TerminalSession? {
             val old = synchronized(sessionLock) { active }
+            val wasXdis = old?.isXdis == true
             if (old != null) {
                 old.detach(listener)
                 synchronized(sessionLock) {
@@ -513,12 +538,17 @@ class TerminalSession private constructor(
                 }
                 old.stop()
             }
-            return startNew(rootfsDir, cols, rows, listener)
+            return startNew(rootfsDir, cols, rows, listener, xdis = wasXdis)
         }
 
         /** Finds a running session by its visible number. */
         fun findSession(number: Int): TerminalSession? = synchronized(sessionLock) {
             sessions.firstOrNull { it.number == number && it.isRunning }
+        }
+
+        /** Finds the running XDis session, if one exists. */
+        fun findXdisSession(): TerminalSession? = synchronized(sessionLock) {
+            sessions.firstOrNull { it.isXdis && it.isRunning }
         }
 
         /**

@@ -228,6 +228,89 @@
             android:tag="bg" />
     </LinearLayout>
 
+    <!-- ============================ 3b. XDis display ============================= -->
+    <FrameLayout
+        android:id="@+id/xdisScreen"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@color/bg"
+        android:tag="bg"
+        android:visibility="gone">
+
+        <my.parroot.tool.xdis.XdisView
+            android:id="@+id/xdisView"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <LinearLayout
+            android:id="@+id/xdisStatusPanel"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="@color/bg"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:paddingStart="26dp"
+            android:paddingTop="42dp"
+            android:paddingEnd="26dp"
+            android:paddingBottom="30dp"
+            android:tag="bg">
+
+            <TextView
+                android:id="@+id/xdisStatusTitle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:tag="text_primary"
+                android:text="Starting XDis"
+                android:textColor="@color/text_primary"
+                android:textSize="18sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/xdisStatusSubtitle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:gravity="center"
+                android:lineSpacingExtra="2dp"
+                android:tag="text_secondary"
+                android:text="XDis starts an X server inside Parrot. The first launch installs Xvfb, x11vnc, xterm and Openbox."
+                android:textColor="@color/text_secondary"
+                android:textSize="13sp" />
+
+            <ScrollView
+                android:id="@+id/xdisStatusScroll"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_marginTop="18dp"
+                android:layout_weight="1"
+                android:scrollbars="none">
+
+                <TextView
+                    android:id="@+id/xdisStatusLog"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="monospace"
+                    android:lineSpacingExtra="2dp"
+                    android:tag="text_secondary"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="11sp" />
+            </ScrollView>
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:gravity="center"
+                android:tag="text_secondary"
+                android:text="Tap the display to type. Back returns to the terminal."
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp" />
+        </LinearLayout>
+    </FrameLayout>
+
     <!-- ============================ 4. Settings (full screen) ============================ -->
     <LinearLayout
         android:id="@+id/screenSettings"
@@ -363,18 +446,47 @@
                 android:background="@color/divider"
                 android:tag="line" />
 
-            <TextView
-                android:id="@+id/btnAddSession"
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="56dp"
-                android:background="?attr/selectableItemBackground"
-                android:clickable="true"
-                android:focusable="true"
-                android:gravity="center"
-                android:tag="accent"
-                android:text="Add session"
-                android:textColor="@color/accent"
-                android:textSize="15sp" />
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/btnXdis"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="?attr/selectableItemBackground"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:tag="accent"
+                    android:text="XDis"
+                    android:textColor="@color/accent"
+                    android:textSize="15sp" />
+
+                <View
+                    android:layout_width="1dp"
+                    android:layout_height="match_parent"
+                    android:layout_marginTop="14dp"
+                    android:layout_marginBottom="14dp"
+                    android:background="@color/divider"
+                    android:tag="line" />
+
+                <TextView
+                    android:id="@+id/btnAddSession"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="?attr/selectableItemBackground"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:tag="accent"
+                    android:text="Add session"
+                    android:textColor="@color/accent"
+                    android:textSize="15sp" />
+            </LinearLayout>
         </LinearLayout>
     </FrameLayout>
 </FrameLayout>

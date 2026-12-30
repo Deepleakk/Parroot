@@ -35,6 +35,11 @@ if [ "$1" = "--inner" ]; then
     export TERM=xterm-256color
     export LANG=C.UTF-8
     export LC_ALL=C.UTF-8
+    # Any GUI app launched from the shell uses the XDis display when it runs.
+    export DISPLAY="${DISPLAY:-:0}"
+    export XDG_RUNTIME_DIR=/tmp/runtime-root
+    mkdir -p "$XDG_RUNTIME_DIR"
+    chmod 700 "$XDG_RUNTIME_DIR" 2>/dev/null
     cd /root 2>/dev/null || cd /
     exec /bin/bash -l
 fi

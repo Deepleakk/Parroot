@@ -286,9 +286,9 @@
     }
     var top = m.rect.top + rowView * m.cellH;
     var bottom = top + m.cellH;
-    // Clear only the side where the anchor-row handle sits (the teardrop is
-    // 30 CSS px tall including its stem), so the floating bar stays close to
-    // the selected line instead of floating a full handle above and below.
+    // Clear only the side where the anchor-row handle sits (the rounded
+    // pointer is 30 CSS px tall), so the floating bar stays close to the
+    // selected line instead of floating a full handle above and below.
     if (handleAboveForRow(rowView, m)) top -= HANDLE_HEIGHT;
     else bottom += HANDLE_HEIGHT;
     return { left: left, top: top, right: right, bottom: bottom };
@@ -352,6 +352,10 @@
       el.style.top = y + "px";
       if (above) el.classList.add("above");
       else el.classList.remove("above");
+      // A handle on the left edge of the block points right toward the text;
+      // a handle on the right edge points left.
+      el.classList.toggle("point-right", !isRightEdge);
+      el.classList.toggle("point-left", isRightEdge);
     }
 
     place(handleStart, selection.start, startAtRight);

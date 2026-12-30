@@ -78,33 +78,31 @@
   .parroot-handle::before {
     content: "";
     position: absolute;
-    left: 6px;
-    top: 10px;
-    width: 16px;
-    height: 16px;
-    border-radius: 50% 0 50% 50%;
-    transform: rotate(-45deg);
+    left: 0;
+    top: 1px;
+    width: 28px;
+    height: 28px;
+    border-radius: 14px;
     background: var(--accent, #fe8019);
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
   }
-  .parroot-handle::after {
-    content: "";
-    position: absolute;
-    left: 13px;
-    top: 0;
-    width: 2px;
-    height: 13px;
-    border-radius: 1px;
-    background: var(--accent, #fe8019);
-  }
   .parroot-handle.above::before {
     top: auto;
-    bottom: 2px;
-    transform: rotate(135deg);
+    bottom: 1px;
   }
-  .parroot-handle.above::after {
-    top: auto;
-    bottom: 0;
+  /* The corner nearest the selected block keeps a small radius; the other
+     three corners stay fully round so the grip points at the endpoint. */
+  .parroot-handle.point-right:not(.above)::before {
+    border-top-right-radius: 6px;
+  }
+  .parroot-handle.point-right.above::before {
+    border-bottom-right-radius: 6px;
+  }
+  .parroot-handle.point-left:not(.above)::before {
+    border-top-left-radius: 6px;
+  }
+  .parroot-handle.point-left.above::before {
+    border-bottom-left-radius: 6px;
   }
   .visually-hidden {
     position: absolute;

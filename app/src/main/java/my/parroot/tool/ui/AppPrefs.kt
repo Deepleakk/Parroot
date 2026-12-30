@@ -56,6 +56,13 @@ class AppPrefs(context: Context) {
             prefs.edit().putString(KEY_EXTRA_KEYS_LAYOUT, value).apply()
         }
 
+    /** XDis display scale mode, one of the XDIS_SCALE_* constants. */
+    var xdisScale: String
+        get() = prefs.getString(KEY_XDIS_SCALE, XDIS_SCALE_EXACT) ?: XDIS_SCALE_EXACT
+        set(value) {
+            prefs.edit().putString(KEY_XDIS_SCALE, value).apply()
+        }
+
     fun currentPalette(): ParrootPalette {
         if (themeId == ParrootPalette.CUSTOM_ID) {
             val custom = try {
@@ -115,6 +122,11 @@ class AppPrefs(context: Context) {
         const val DEFAULT_EXTRA_KEYS =
             "esc,ctrl,alt,tab,tilde,pipe,left,up,down,right,minus,slash"
 
+        const val XDIS_SCALE_EXACT = "exact"
+        const val XDIS_SCALE_FILL = "fill"
+        const val XDIS_SCALE_STRETCH = "stretch"
+        const val XDIS_SCALE_ACTUAL = "actual"
+
         private const val KEY_FONT_SIZE = "font_size"
         private const val KEY_EXTRA_KEYS = "show_extra_keys"
         private const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
@@ -123,5 +135,6 @@ class AppPrefs(context: Context) {
         private const val KEY_TERMINAL_FONT = "terminal_font"
         private const val KEY_HIDE_KEYBOARD_HARDWARE = "hide_keyboard_hardware"
         private const val KEY_EXTRA_KEYS_LAYOUT = "extra_keys_layout"
+        private const val KEY_XDIS_SCALE = "xdis_scale"
     }
 }
