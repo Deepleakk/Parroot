@@ -800,11 +800,16 @@ class MainActivity : AppCompatActivity() {
     private fun updateSelectionRect(left: Int, top: Int, right: Int, bottom: Int) {
         if (right > left && bottom > top) {
             val density = resources.displayMetrics.density
+            // The floating bar is placed below or above the content rect by the
+            // framework. Add handle clearance on both sides (the handles are
+            // 30 CSS px tall) so whichever side it picks, the orange knobs stay
+            // uncovered and can still be dragged.
+            val clearance = dp(SELECTION_BAR_CLEARANCE_DP)
             selectionRect.set(
                 (left * density).roundToInt(),
-                (top * density).roundToInt(),
+                (top * density).roundToInt() - clearance,
                 (right * density).roundToInt(),
-                (bottom * density).roundToInt()
+                (bottom * density).roundToInt() + clearance
             )
         } else {
             selectionRect.setEmpty()
@@ -872,6 +877,9 @@ class MainActivity : AppCompatActivity() {
                     outRect.set(0, 0, view.width, view.height)
                 } else {
                     outRect.set(selectionRect)
+                    if (!outRect.intersect(0, 0, view.width, view.height)) {
+                        outRect.set(0, 0, view.width, view.height)
+                    }
                 }
             }
         }
@@ -1536,6 +1544,7 @@ class MainActivity : AppCompatActivity() {
         private const val MENU_SESSION = 3
         private const val MENU_MORE = 4
 
+        private const val SELECTION_BAR_CLEARANCE_DP = 34
         private const val MAX_LOG_CHARS = 64 * 1024
     }
 }

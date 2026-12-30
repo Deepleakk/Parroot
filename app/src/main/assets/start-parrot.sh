@@ -145,7 +145,12 @@ done
 
 # Prepend the proot options: every word on the right of `set --` is expanded
 # first, so the guest command words kept in "$@" end up after the options.
-set -- --kill-on-exit -r "$ROOTFS_DIR" -0 -w /root \
+#
+# --link2symlink: Android's app-data filesystem rejects link(2) with EPERM,
+# which makes dpkg fail while rotating /var/lib/dpkg/status to status-old
+# ("error creating new backup file ... Permission denied"). The proot
+# extension emulates hard links with symlinks so dpkg and apt can install.
+set -- --kill-on-exit --link2symlink -r "$ROOTFS_DIR" -0 -w /root \
        -b /dev -b /proc -b /sys -b /system \
        -b "$TMP_DIR" -b "$ROOTFS_DIR" \
        $STORAGE_BINDS \
