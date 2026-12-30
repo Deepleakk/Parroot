@@ -334,6 +334,17 @@ class TerminalSession private constructor(
 
     private fun sizeFileFor(rootfsDir: File): File = File(rootfsDir, sizeFileRel(number))
 
+    private fun writeSizeFile(file: File, cols: Int, rows: Int) {
+        val content = "rows $rows cols $cols\n"
+        // Per-session temp name so two shells resizing at once never collide.
+        val tmp = File(file.parentFile, file.name + ".tmp")
+        tmp.writeText(content)
+        if (!tmp.renameTo(file)) {
+            file.writeText(content)
+            tmp.delete()
+        }
+    }
+
     private fun appendHistoryLocked(chunk: ByteArray) {
         history.addLast(chunk)
         historyBytes += chunk.size
