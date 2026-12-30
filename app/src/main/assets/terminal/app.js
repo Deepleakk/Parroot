@@ -12,9 +12,9 @@
  * across read() chunks are reassembled by xterm's own UTF-8 decoder.
  *
  * Text selection: long-pressing selects the word (or the trimmed line when
- * the press lands on a separator) and opens the native context bar through
- * AndroidBridge.onLongPress(); dragging extends the selection. Copy, paste,
- * session and more... live in that native bar, not in the WebView.
+ * the press lands on a separator) and opens Android's floating ActionMode
+ * through AndroidBridge.onLongPress(); dragging extends the selection. Copy,
+ * paste, session and more... live in that native bar, not in the WebView.
  */
 (function () {
   "use strict";
@@ -210,6 +210,125 @@
     }, { passive: true });
   }
 
+  // ---- Android IME composition ---------------------------------------------
+  //
+  // Android soft keyboards wrap every Latin word in an IME composition. Stock
+  // xterm.js only forwards the committed word on compositionend and paints the
+  // preedit in an opaque black .composition-view over the cursor. Forward the
+  // live delta on every composition update instead; the shell echo and block
+  // cursor stay visible while the preedit view stays transparent (xterm.css).
+
+  function compositionDelta(sent, current) {
+    var sentPoints = Array.from(sent);
+    var currentPoints = Array.from(current);
+    var shared = 0;
+    while (shared < sentPoints.length &&
+           shared < currentPoints.length &&
+           sentPoints[shared] === currentPoints[shared]) {
+      shared++;
+    }
+    var erase = "";
+    for (var i = shared; i < sentPoints.length; i++) erase += "\u007f";
+    return erase + currentPoints.slice(shared).join("");
+  }
+
+  function installAndroidComposition(t) {
+    var helper = t._core && t._core._compositionHelper;
+    if (!helper || !helper._textarea || !helper._compositionView) return;
+    var sent = "";
+    var base = "";
+    var composing = false;
+
+    function sendDelta(delta) {
+      if (delta) helper._coreService.triggerDataEvent(delta, true);
+    }
+
+    function preeditFromTextarea() {
+      var value = helper._textarea.value || "";
+      if (base && value.lastIndexOf(base, 0) === 0) {
+        return value.substring(base.length);
+      }
+      return value;
+    }
+
+    function syncFromTextarea() {
+      if (!composing) return;
+      var current = preeditFromTextarea();
+      if (current === sent) return;
+      var delta = compositionDelta(sent, current);
+      sent = current;
+      sendDelta(delta);
+    }
+
+    function finishComposition(current) {
+      if (!composing) return;
+      if (typeof current !== "string") {
+        current = preeditFromTextarea();
+        if (!current) current = helper._compositionView.textContent || "";
+      }
+      var delta = compositionDelta(sent, current);
+      composing = false;
+      sent = "";
+      base = "";
+      helper._isComposing = false;
+      helper._isSendingComposition = false;
+      helper._compositionView.classList.remove("active");
+      helper._compositionView.textContent = "";
+      helper._textarea.value = "";
+      sendDelta(delta);
+    }
+
+    helper.compositionstart = function () {
+      composing = true;
+      sent = "";
+      base = helper._textarea.value || "";
+      helper._isComposing = true;
+      helper._isSendingComposition = false;
+      helper._compositionView.textContent = "";
+      helper._compositionView.classList.add("active");
+    };
+
+    helper.compositionupdate = function (ev) {
+      if (!composing) return;
+      var data = (ev && typeof ev.data === "string") ? ev.data : helper._textarea.value;
+      helper._compositionView.textContent = data;
+      helper.updateCompositionElements();
+      // The input event usually syncs first; this timer catches IMEs that
+      // update the textarea without a separate input event.
+      setTimeout(syncFromTextarea, 0);
+    };
+
+    helper.compositionend = function () {
+      finishComposition();
+    };
+
+    helper.keydown = function (ev) {
+      if (composing) {
+        if (ev.keyCode === 229) return false;
+        if (ev.keyCode === 16 || ev.keyCode === 17 || ev.keyCode === 18) return false;
+        finishComposition();
+      }
+      if (ev.keyCode !== 229) return true;
+      if (typeof helper._handleAnyTextareaChanges === "function") {
+        helper._handleAnyTextareaChanges();
+      }
+      return false;
+    };
+
+    helper._textarea.addEventListener("input", function () {
+      if (composing) syncFromTextarea();
+    }, false);
+
+    // Capture the final committed text from event.data before xterm's own
+    // bubble listener runs the (now no-op) helper.compositionend().
+    helper._textarea.addEventListener("compositionend", function (ev) {
+      if (!composing) return;
+      var current = preeditFromTextarea();
+      if (!current && ev && typeof ev.data === "string") current = ev.data;
+      finishComposition(current);
+    }, true);
+  }
+
   function animationsEnabled() {
     var b = bridge();
     if (b && b.animationsEnabled) {
@@ -244,6 +363,7 @@
         letterSpacing: 0,
         cursorBlink: animationsEnabled(),
         cursorStyle: "block",
+        cursorInactiveStyle: "block",
         scrollback: 5000,
         allowTransparency: false,
         convertEol: false,
@@ -253,7 +373,9 @@
           foreground: "#ebdbb2",
           cursor: "#fe8019",
           cursorAccent: "#282828",
-          selectionBackground: "rgba(254, 128, 25, 0.28)",
+          selectionBackground: "#d5c4a1",
+          selectionForeground: "#282828",
+          selectionInactiveBackground: "#504945",
           black: "#282828",
           red: "#cc241d",
           green: "#98971a",
@@ -276,6 +398,7 @@
       fit = new FitAddon.FitAddon();
       term.loadAddon(fit);
       term.open(document.getElementById("term"));
+      installAndroidComposition(term);
 
       term.onData(function (data) {
         var b = bridge();

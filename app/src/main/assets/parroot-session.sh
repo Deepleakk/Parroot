@@ -1,7 +1,7 @@
 #!/bin/sh
 # Guest-side entry point for an interactive Parroot terminal session.
 #
-# Invoked inside the rootfs as:  /bin/sh /root/.parroot-session.sh
+# Invoked inside the rootfs as:  /bin/sh /root/.parroot-session.sh <size-file>
 #
 # Without a PTY, bash/readline/vim/top behave badly: no line editing, no job
 # control, no colour detection. util-linux `script` is present in the Parrot
@@ -9,14 +9,14 @@
 # let script pump bytes between our stdin/stdout and the PTY.
 #
 # The host cannot ioctl() the guest PTY (it is created inside the guest), so
-# the host writes the terminal size to /tmp/.parroot-term-size whenever
+# the host writes the terminal size to a per-session file in /tmp whenever
 # xterm reports a resize; the watcher below applies it with `stty -F`.
 
-SIZE_FILE=/tmp/.parroot-term-size
 INNER_SCRIPT=/root/.parroot-session.sh
 
 # ---- inner mode: runs on the PTY allocated by `script` --------------------
 if [ "$1" = "--inner" ]; then
+    SIZE_FILE="${2:-/tmp/.parroot-term-size}"
     PTY=$(tty 2>/dev/null)
     if [ -n "$PTY" ] && [ -r "$SIZE_FILE" ]; then
         (
@@ -40,6 +40,7 @@ if [ "$1" = "--inner" ]; then
 fi
 
 # ---- outer mode: allocates the PTY and runs the inner mode on it ---------
+SIZE_FILE="${1:-/tmp/.parroot-term-size}"
 export TERM=xterm-256color
 export LANG=C.UTF-8
 export LC_ALL=C.UTF-8
@@ -51,4 +52,4 @@ fi
 
 # -q quiet, -f flush after each write, -e return the child's exit code,
 # -c command, /dev/null as the (unused) typescript file.
-exec /usr/bin/script -q -f -e -c "/bin/sh $INNER_SCRIPT --inner" /dev/null
+exec /usr/bin/script -q -f -e -c "/bin/sh $INNER_SCRIPT --inner $SIZE_FILE" /dev/null

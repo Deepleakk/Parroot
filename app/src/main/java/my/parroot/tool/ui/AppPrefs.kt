@@ -27,7 +27,7 @@ class AppPrefs(context: Context) {
 
     companion object {
         const val DEFAULT_FONT_SIZE = 13
-        const val MIN_FONT_SIZE = 9
+        const val MIN_FONT_SIZE = 4
         const val MAX_FONT_SIZE = 24
 
         private const val KEY_FONT_SIZE = "font_size"

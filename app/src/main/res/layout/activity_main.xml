@@ -186,47 +186,6 @@
             android:layout_weight="1"
             android:background="@color/bg" />
 
-        <!-- Dock: status + keyboard/restart. Settings live behind "more..." -->
-        <LinearLayout
-            android:id="@+id/dockedBar"
-            android:layout_width="match_parent"
-            android:layout_height="44dp"
-            android:background="@color/bg"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingStart="14dp"
-            android:paddingEnd="0dp">
-
-            <TextView
-                android:id="@+id/tvStatus"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:ellipsize="end"
-                android:singleLine="true"
-                android:text="starting…"
-                android:textColor="@color/text_secondary"
-                android:textSize="12sp" />
-
-            <ImageButton
-                android:id="@+id/btnDockKeyboard"
-                android:layout_width="44dp"
-                android:layout_height="44dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Show keyboard"
-                android:src="@drawable/ic_keyboard"
-                android:tint="@color/text_body" />
-
-            <ImageButton
-                android:id="@+id/btnDockRestart"
-                android:layout_width="44dp"
-                android:layout_height="44dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Restart session"
-                android:src="@drawable/ic_refresh"
-                android:tint="@color/text_body" />
-        </LinearLayout>
-
         <!-- Extra keys: two borderless rows, each split into six equal cells. -->
         <LinearLayout
             android:id="@+id/extraKeysTopRow"
@@ -241,76 +200,5 @@
             android:layout_height="wrap_content"
             android:background="@color/bg"
             android:orientation="horizontal" />
-    </LinearLayout>
-
-    <!-- Native text context bar shown on long press over the terminal. -->
-    <LinearLayout
-        android:id="@+id/selectionBar"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:background="@drawable/bg_selection_bar"
-        android:orientation="horizontal"
-        android:padding="2dp"
-        android:visibility="gone">
-
-        <Button
-            android:id="@+id/selCopy"
-            android:layout_width="wrap_content"
-            android:layout_height="44dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:includeFontPadding="false"
-            android:minWidth="44dp"
-            android:paddingStart="12dp"
-            android:paddingEnd="12dp"
-            android:stateListAnimator="@null"
-            android:text="copy"
-            android:textAllCaps="false"
-            android:textColor="@color/text_body"
-            android:textSize="13sp" />
-
-        <Button
-            android:id="@+id/selPaste"
-            android:layout_width="wrap_content"
-            android:layout_height="44dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:includeFontPadding="false"
-            android:minWidth="44dp"
-            android:paddingStart="12dp"
-            android:paddingEnd="12dp"
-            android:stateListAnimator="@null"
-            android:text="paste"
-            android:textAllCaps="false"
-            android:textColor="@color/text_body"
-            android:textSize="13sp" />
-
-        <Button
-            android:id="@+id/selSession"
-            android:layout_width="wrap_content"
-            android:layout_height="44dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:includeFontPadding="false"
-            android:minWidth="44dp"
-            android:paddingStart="12dp"
-            android:paddingEnd="12dp"
-            android:stateListAnimator="@null"
-            android:text="session"
-            android:textAllCaps="false"
-            android:textColor="@color/text_body"
-            android:textSize="13sp" />
-
-        <Button
-            android:id="@+id/selMore"
-            android:layout_width="wrap_content"
-            android:layout_height="44dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:includeFontPadding="false"
-            android:minWidth="44dp"
-            android:paddingStart="12dp"
-            android:paddingEnd="12dp"
-            android:stateListAnimator="@null"
-            android:text="more..."
-            android:textAllCaps="false"
-            android:textColor="@color/accent"
-            android:textSize="13sp" />
     </LinearLayout>
 </FrameLayout>

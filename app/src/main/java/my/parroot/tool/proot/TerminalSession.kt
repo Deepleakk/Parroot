@@ -10,25 +10,29 @@ import java.io.File
 import java.io.IOException
 
 /**
- * A long-lived interactive proot session wired to a terminal emulator.
+ * One long-lived interactive proot session wired to a terminal emulator.
  *
  * The guest side is `/root/.parroot-session.sh` (staged from assets): it runs
  * bash under util-linux `script`, which allocates a real PTY. Terminal size
- * changes from the UI are written to `rootfs/tmp/.parroot-term-size`; the
+ * changes from the UI are written to a per-session file in `rootfs/tmp/`; the
  * guest watcher applies them with `stty -F` so readline/vim/top get real
  * SIGWINCH updates.
  *
- * There is one process-wide session ([get]) so that destroying and recreating
- * the activity (leaving the app briefly, rotation, low-memory recreation) does
- * not kill the shell. The session keeps a bounded raw output history; a newly
- * created WebView attaches and replays it before receiving live output.
+ * The companion object owns the process-wide session list and the active
+ * session, so several shells can run at once while destroying and recreating
+ * the activity (leaving the app briefly, low-memory recreation) never kills
+ * them. Each shell keeps a bounded raw output history; a newly attached UI
+ * replays it before receiving live output.
  *
  * Output is coalesced and delivered to [Listener.onOutput] as base64 chunks on
  * the main thread. Coalescing used to be per 8 KB read, which flooded the
  * WebView bridge on commands like `apt update`; now at most one chunk is
  * flushed per frame.
  */
-class TerminalSession private constructor(context: Context) {
+class TerminalSession private constructor(
+    context: Context,
+    val number: Int
+) {
 
     interface Listener {
         fun onOutput(base64: String)
@@ -59,10 +63,6 @@ class TerminalSession private constructor(context: Context) {
     private var listener: Listener? = null
 
     @Volatile
-    var sessionNumber: Int = 0
-        private set
-
-    @Volatile
     var startedAt: Long = 0
         private set
 
@@ -81,7 +81,7 @@ class TerminalSession private constructor(context: Context) {
     private val pending = ByteArrayOutputStream()
     private var flushScheduled = false
 
-    // Bounded raw terminal history, replayed when a new activity attaches.
+    // Bounded raw terminal history, replayed when a UI attaches.
     private val history = ArrayDeque<ByteArray>()
     private var historyBytes = 0
 
@@ -90,7 +90,7 @@ class TerminalSession private constructor(context: Context) {
 
     fun currentInfo(): SessionInfo? {
         if (!isRunning) return null
-        return SessionInfo(sessionNumber, lastCols, lastRows, startedAt, rootfsPath)
+        return SessionInfo(number, lastCols, lastRows, startedAt, rootfsPath)
     }
 
     private val flushRunnable = Runnable {
@@ -114,7 +114,7 @@ class TerminalSession private constructor(context: Context) {
     }
 
     /**
-     * Attaches a newly created UI to the running session and replays the
+     * Attaches a newly created UI to this running session and replays the
      * retained output history in order. Returns false when nothing is running.
      */
     fun attach(listener: Listener): Boolean {
@@ -150,13 +150,20 @@ class TerminalSession private constructor(context: Context) {
         }
     }
 
+    /** Attaches and replays history unless [listener] is already attached. */
+    private fun attachIfNeeded(listener: Listener): Boolean {
+        synchronized(lock) {
+            if (!isRunning) return false
+            if (this.listener === listener) return true
+        }
+        return attach(listener)
+    }
+
     /**
-     * Starts a fresh interactive session. Returns true once the proot process
-     * is running; failures are still reported through [Listener.onError].
+     * Starts the proot process for this session. Returns true once the proot
+     * process is running; failures are reported through [Listener.onError].
      */
     fun start(rootfsDir: File, cols: Int, rows: Int, listener: Listener): Boolean {
-        stopInternal()
-
         val gen = synchronized(lock) {
             val next = ++generation
             history.clear()
@@ -164,7 +171,6 @@ class TerminalSession private constructor(context: Context) {
             pending.reset()
             flushScheduled = false
             this.listener = listener
-            sessionNumber++
             startedAt = System.currentTimeMillis()
             lastCols = cols
             lastRows = rows
@@ -173,7 +179,7 @@ class TerminalSession private constructor(context: Context) {
             next
         }
 
-        val sizeFile = File(rootfsDir, SIZE_FILE_REL)
+        val sizeFile = sizeFileFor(rootfsDir)
         val guestScript = File(rootfsDir, GUEST_SCRIPT_REL)
         try {
             sizeFile.parentFile?.mkdirs()
@@ -189,14 +195,17 @@ class TerminalSession private constructor(context: Context) {
         }
 
         val proc = try {
-            runner.startProcess(rootfsDir, "/bin/sh", GUEST_SCRIPT_PATH)
+            runner.startProcess(
+                rootfsDir,
+                "/bin/sh",
+                GUEST_SCRIPT_PATH,
+                guestSizePath(number)
+            )
         } catch (e: IOException) {
             notifyError(listener, gen, e.message ?: "Failed to start proot")
             return false
         }
         process = proc
-        // The session count in the foreground notification went from 0 to 1.
-        ParrootService.refresh(appContext)
 
         Thread({
             val buffer = ByteArray(8192)
@@ -231,25 +240,22 @@ class TerminalSession private constructor(context: Context) {
             } catch (e: InterruptedException) {
                 -1
             }
+            var endedNaturally = false
             var target: Listener? = null
             synchronized(lock) {
                 if (gen == generation) {
+                    endedNaturally = true
                     process = null
-                    target = this@TerminalSession.listener
-                    this@TerminalSession.listener = null
+                    target = this.listener
+                    this.listener = null
                     pending.reset()
                     flushScheduled = false
                 }
             }
-            if (target != null) {
-                main.post {
-                    if (gen == generation) target?.onExit(code)
-                }
-                // The foreground service only exists for the session; when
-                // the shell exits naturally it must not linger.
-                ParrootService.stop(appContext)
+            if (endedNaturally) {
+                handleSessionEnded(this, code, target)
             }
-        }, "parroot-terminal-io").start()
+        }, "parroot-terminal-io-$number").start()
         return true
     }
 
@@ -273,17 +279,13 @@ class TerminalSession private constructor(context: Context) {
         lastCols = cols
         lastRows = rows
         try {
-            writeSizeFile(File(rootfsDir, SIZE_FILE_REL), cols, rows)
+            writeSizeFile(sizeFileFor(rootfsDir), cols, rows)
         } catch (e: IOException) {
             // Non-fatal: the session keeps its previous size.
         }
     }
 
     fun stop() {
-        stopInternal()
-    }
-
-    private fun stopInternal() {
         val proc: Process?
         synchronized(lock) {
             generation++
@@ -294,6 +296,9 @@ class TerminalSession private constructor(context: Context) {
             flushScheduled = false
             history.clear()
             historyBytes = 0
+        }
+        if (rootfsPath.isNotEmpty()) {
+            File(rootfsPath, sizeFileRel(number)).delete()
         }
         if (proc == null) return
         try {
@@ -308,6 +313,26 @@ class TerminalSession private constructor(context: Context) {
             Thread.currentThread().interrupt()
         }
     }
+
+    /**
+     * Cleans up a session whose start failed without bumping the generation,
+     * so the queued onError callback is still delivered.
+     */
+    internal fun cleanupFailedStart() {
+        if (rootfsPath.isNotEmpty()) {
+            File(rootfsPath, sizeFileRel(number)).delete()
+        }
+        synchronized(lock) {
+            process = null
+            listener = null
+            pending.reset()
+            flushScheduled = false
+            history.clear()
+            historyBytes = 0
+        }
+    }
+
+    private fun sizeFileFor(rootfsDir: File): File = File(rootfsDir, sizeFileRel(number))
 
     private fun appendHistoryLocked(chunk: ByteArray) {
         history.addLast(chunk)
@@ -332,19 +357,9 @@ class TerminalSession private constructor(context: Context) {
         }
     }
 
-    private fun writeSizeFile(file: File, cols: Int, rows: Int) {
-        val content = "rows $rows cols $cols\n"
-        val tmp = File(file.parentFile, ".parroot-term-size.tmp")
-        tmp.writeText(content)
-        if (!tmp.renameTo(file)) {
-            file.writeText(content)
-            tmp.delete()
-        }
-    }
-
     companion object {
-        /** Host path inside the rootfs; guest path is /tmp/.parroot-term-size. */
-        const val SIZE_FILE_REL = "tmp/.parroot-term-size"
+        /** Host path prefix inside rootfs/tmp; guest path is /tmp/<name>. */
+        private const val SIZE_FILE_PREFIX = ".parroot-term-size-"
         /** Host path inside the rootfs; guest path is /root/.parroot-session.sh. */
         const val GUEST_SCRIPT_REL = "root/.parroot-session.sh"
         private const val GUEST_SCRIPT_PATH = "/root/.parroot-session.sh"
@@ -353,31 +368,242 @@ class TerminalSession private constructor(context: Context) {
         private const val REPLAY_CHUNK_BYTES = 32 * 1024
         private const val MAX_HISTORY_BYTES = 1024 * 1024
 
-        /** The single process-wide interactive session. */
-        @Volatile
-        private var instance: TerminalSession? = null
+        private val sessionLock = Any()
+        private val sessions = ArrayList<TerminalSession>()
+        private var active: TerminalSession? = null
+        private var nextNumber = 0
+        private var application: Context? = null
+        private val mainHandler = Handler(Looper.getMainLooper())
 
-        fun get(context: Context): TerminalSession {
-            return instance ?: synchronized(this) {
-                instance ?: TerminalSession(context).also { instance = it }
+        /**
+         * Set by MainActivity so the notification's Stop action also updates
+         * the UI (stops all shells, writes the stopped marker).
+         */
+        @Volatile
+        var externalStopHandler: (() -> Unit)? = null
+
+        /**
+         * Called on the main thread when the active shell exits and another
+         * shell takes over; the activity resets xterm and replays the new one.
+         */
+        @Volatile
+        var activeReplacedHandler: ((TerminalSession) -> Unit)? = null
+
+        private fun sizeFileRel(number: Int): String = "tmp/$SIZE_FILE_PREFIX$number"
+
+        private fun guestSizePath(number: Int): String = "/tmp/$SIZE_FILE_PREFIX$number"
+
+        /** Registers the application context for sessions started later. */
+        fun init(context: Context) {
+            synchronized(sessionLock) {
+                application = context.applicationContext
             }
         }
 
-        /** Number of live terminal sessions (0 or 1). */
-        fun runningCount(): Int = if (instance?.isRunning == true) 1 else 0
+        /** All live sessions, in creation order. */
+        fun listInfos(): List<SessionInfo> {
+            val copy = synchronized(sessionLock) {
+                sessions.removeAll { !it.isRunning }
+                sessions.toList()
+            }
+            return copy.mapNotNull { it.currentInfo() }
+        }
+
+        /** The session currently shown in the terminal, if any. */
+        fun activeSession(): TerminalSession? {
+            synchronized(sessionLock) {
+                return active
+            }
+        }
+
+        fun activeInfo(): SessionInfo? = activeSession()?.currentInfo()
+
+        fun activeNumber(): Int = activeSession()?.number ?: -1
+
+        /** Number of live terminal sessions. */
+        fun runningCount(): Int {
+            synchronized(sessionLock) {
+                sessions.removeAll { !it.isRunning }
+                return sessions.size
+            }
+        }
 
         /**
-         * Set by MainActivity so that a stop request coming from outside the
-         * activity (the notification's Stop action) also updates the UI.
+         * Creates and starts a new active session. The previous active shell
+         * keeps running in the background without a UI listener.
          */
-        @Volatile
-        var externalStopHandler: ((TerminalSession) -> Unit)? = null
+        fun startNew(
+            rootfsDir: File,
+            cols: Int,
+            rows: Int,
+            listener: Listener
+        ): TerminalSession? {
+            val app = synchronized(sessionLock) { application } ?: return null
+            val session: TerminalSession
+            val previous: TerminalSession?
+            synchronized(sessionLock) {
+                nextNumber++
+                session = TerminalSession(app, nextNumber)
+                previous = active
+                // Detach the old UI before the new shell starts so its output
+                // cannot bleed into the freshly reset terminal.
+                if (previous != null && previous !== session) {
+                    previous.detach(listener)
+                }
+                sessions.add(session)
+                active = session
+            }
+            val ok = session.start(rootfsDir, cols, rows, listener)
+            if (!ok) {
+                session.cleanupFailedStart()
+                var restored: TerminalSession? = null
+                synchronized(sessionLock) {
+                    sessions.remove(session)
+                    if (active === session) {
+                        active = previous?.takeIf { it.isRunning }
+                            ?: sessions.lastOrNull { it.isRunning }
+                    }
+                    restored = active
+                }
+                if (restored != null) {
+                    restored?.attach(listener)
+                    ParrootService.refresh(app)
+                } else {
+                    ParrootService.stop(app)
+                }
+                return null
+            }
+            ParrootService.refresh(app)
+            return session
+        }
 
-        /** Stops whichever interactive session is running. */
+        /** Stops the active shell and starts a fresh one as the new active. */
+        fun restartActive(
+            rootfsDir: File,
+            cols: Int,
+            rows: Int,
+            listener: Listener
+        ): TerminalSession? {
+            val old = synchronized(sessionLock) { active }
+            if (old != null) {
+                old.detach(listener)
+                synchronized(sessionLock) {
+                    sessions.remove(old)
+                    if (active === old) active = null
+                }
+                old.stop()
+            }
+            return startNew(rootfsDir, cols, rows, listener)
+        }
+
+        /** Finds a running session by its visible number. */
+        fun findSession(number: Int): TerminalSession? = synchronized(sessionLock) {
+            sessions.firstOrNull { it.number == number && it.isRunning }
+        }
+
+        /** Makes a running session active again; returns it or null. */
+        fun switchTo(session: TerminalSession?, listener: Listener): TerminalSession? {
+            if (session == null || !session.isRunning) return null
+            val previous: TerminalSession?
+            synchronized(sessionLock) {
+                if (!sessions.contains(session)) return null
+                previous = active
+                active = session
+            }
+            if (previous !== null && previous !== session) {
+                previous.detach(listener)
+            }
+            if (!session.attachIfNeeded(listener)) return null
+            return session
+        }
+
+        /** Sends raw bytes to the active shell. */
+        fun writeActive(data: ByteArray) {
+            activeSession()?.write(data)
+        }
+
+        fun writeActiveString(text: String) {
+            activeSession()?.writeString(text)
+        }
+
+        fun resizeActive(rootfsDir: File, cols: Int, rows: Int) {
+            activeSession()?.resize(rootfsDir, cols, rows)
+        }
+
+        /** Drops [listener] from every session (activity destroyed). */
+        fun detach(listener: Listener) {
+            val copy = synchronized(sessionLock) { sessions.toList() }
+            for (session in copy) session.detach(listener)
+        }
+
+        /** Stops all shells and clears the manager. */
+        fun stopAll() {
+            val copy: List<TerminalSession>
+            val app: Context?
+            synchronized(sessionLock) {
+                copy = sessions.toList()
+                sessions.clear()
+                active = null
+                app = application
+            }
+            for (session in copy) session.stop()
+            app?.let { ParrootService.stop(it) }
+        }
+
+        /**
+         * Stops every running shell on request from outside the activity
+         * (notification Stop): the activity handler clears the UI too.
+         */
         fun stopActive() {
-            val session = instance?.takeIf { it.isRunning } ?: return
             val handler = externalStopHandler
-            if (handler != null) handler(session) else session.stop()
+            if (handler != null) handler() else stopAll()
+        }
+
+        private fun handleSessionEnded(
+            self: TerminalSession,
+            exitCode: Int,
+            target: Listener?
+        ) {
+            var wasActive = false
+            var showInUi = false
+            var replacement: TerminalSession? = null
+            var remaining = 0
+            synchronized(sessionLock) {
+                sessions.remove(self)
+                wasActive = active === self
+                remaining = sessions.count { it.isRunning }
+                if (wasActive) {
+                    active = if (remaining > 0) sessions.lastOrNull { it.isRunning } else null
+                    replacement = active
+                } else {
+                    replacement = sessions.lastOrNull { it.isRunning }
+                }
+                // Only the shell currently shown in the UI should reset the
+                // terminal. A background shell that was just replaced by a
+                // fresh one must not steal the screen.
+                val current = active
+                showInUi = target != null &&
+                    (wasActive || current == null || !current.isRunning)
+            }
+            val app = application
+            mainHandler.post {
+                if (showInUi) {
+                    val rep = replacement ?: active
+                    if (rep != null && rep.isRunning) {
+                        activeReplacedHandler?.invoke(rep)
+                        if (app != null) ParrootService.refresh(app)
+                    } else {
+                        target?.onExit(exitCode)
+                        if (app != null) ParrootService.stop(app)
+                    }
+                } else if (app != null) {
+                    if (remaining == 0) {
+                        ParrootService.stop(app)
+                    } else {
+                        ParrootService.refresh(app)
+                    }
+                }
+            }
         }
     }
 }

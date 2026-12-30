@@ -20,8 +20,12 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.text.format.DateFormat
 import android.util.Base64
+import android.util.TypedValue
+import android.view.ActionMode
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.view.Menu
+import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -33,7 +37,6 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
-import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -67,13 +70,14 @@ import kotlin.math.roundToInt
  *  2. screenInstall    - shown when the Parrot rootfs is not installed yet:
  *     install button, progress, live log.
  *  3. screenTerminal   - the real thing: xterm.js in a WebView wired to a PTY
- *     inside the guest (TerminalSession), a slim dock with status text and
- *     two borderless extra-key rows at the bottom.
+ *     inside the guest (TerminalSession), filling the screen above two
+ *     borderless extra-key rows at the bottom.
  *
- * Long-pressing terminal text opens a native context bar (copy, paste,
- * session, more...). Session shows the running session panel; more... opens
- * the options bottom sheet with keep-screen-on, layout toggles, font size,
- * clear/restart, diagnostics, reinstall and about.
+ * Long-pressing terminal text opens Android's floating ActionMode (copy,
+ * paste, session, more...). Session shows the running sessions panel with a
+ * New session row and tap-to-switch; more... opens the options bottom sheet
+ * with keep-screen-on, layout toggles, font size, clear/restart,
+ * diagnostics, reinstall and about.
  */
 class MainActivity : AppCompatActivity() {
 
@@ -93,25 +97,18 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvInstallLog: TextView
 
     // ------------------------------------------------------------ terminal
-    private lateinit var tvStatus: TextView
     private lateinit var terminalView: WebView
     private lateinit var extraKeysTopRow: LinearLayout
     private lateinit var extraKeysRow: LinearLayout
-    private lateinit var btnDockKeyboard: ImageButton
-    private lateinit var btnDockRestart: ImageButton
 
-    // Native context bar shown on long-press over the terminal.
-    private lateinit var selectionBar: View
-    private lateinit var selCopy: Button
-    private lateinit var selPaste: Button
-    private lateinit var selSession: Button
-    private lateinit var selMore: Button
+    // Framework floating ActionMode shown on long-press over the terminal.
+    private var selectionActionMode: ActionMode? = null
+    private var clearSelectionOnModeDestroy = true
 
     // ----------------------------------------------------------- managers
     private lateinit var prefs: AppPrefs
     private lateinit var preinstallManager: PreinstallManager
     private lateinit var prootRunner: ProotRunner
-    private lateinit var terminalSession: TerminalSession
 
     // -------------------------------------------------------------- state
     private var activeJob: Job? = null
@@ -140,15 +137,25 @@ class MainActivity : AppCompatActivity() {
 
     private val logBuffer = StringBuilder()
 
-    private val stopHandler: (TerminalSession) -> Unit = { session ->
+    private val stopHandler: () -> Unit = {
         runOnUiThread {
-            if (!isDestroyed && session === terminalSession) {
-                terminalSession.stop()
+            if (!isDestroyed) {
+                TerminalSession.stopAll()
                 clearLatches()
-                hideSelectionBar()
+                finishSelectionActionMode(clearSelection = false)
                 sessionServiceStarted = false
-                setStatus("stopped", DANGER)
                 jsWrite("\r\n\u001b[38;5;244m[session stopped]\u001b[0m\r\n")
+            }
+        }
+    }
+
+    private val activeReplacedHandler: (TerminalSession) -> Unit = { replacement ->
+        finishSelectionActionMode(clearSelection = false)
+        clearLatches()
+        resetTerminalThen {
+            if (!isDestroyed) {
+                attachActiveSession()
+                appendLog("[OK] Switched to session ${replacement.number}")
             }
         }
     }
@@ -161,18 +168,17 @@ class MainActivity : AppCompatActivity() {
         }
 
         override fun onExit(exitCode: Int) {
-            // The shell exited (typed `exit` or the session died): close the
-            // app right away instead of showing a dead terminal.
+            // The shell exited (typed `exit` or the last session died): close
+            // the app right away instead of showing a dead terminal.
             appendLog("[OK] Session ended (exit code $exitCode); closing app.")
             sessionServiceStarted = false
             ParrootService.stop(this@MainActivity)
-            hideSelectionBar(clearSelection = false)
+            finishSelectionActionMode(clearSelection = false)
             finish()
         }
 
         override fun onError(message: String) {
             appendLog("[ERR] $message")
-            setStatus("failed to start", DANGER)
             jsWrite("\r\n\u001b[38;5;203m[ERR] $message\u001b[0m\r\n")
         }
     }
@@ -184,31 +190,17 @@ class MainActivity : AppCompatActivity() {
         prefs = AppPrefs(this)
         preinstallManager = PreinstallManager(this)
         prootRunner = ProotRunner(this)
-        terminalSession = TerminalSession.get(this)
+        TerminalSession.init(this)
 
-        // The notification's Stop action goes through TerminalSession.stopActive().
+        // Notification Stop and active-session replacement come from outside
+        // the activity's touch flow; both update the UI through these hooks.
         TerminalSession.externalStopHandler = stopHandler
+        TerminalSession.activeReplacedHandler = activeReplacedHandler
 
         bindViews()
         setupTerminalWebView()
         setupTerminalTouch()
         setupExtraKeys()
-
-        selCopy.setOnClickListener { copySelection() }
-        selPaste.setOnClickListener {
-            hideSelectionBar()
-            pasteFromClipboard()
-        }
-        selSession.setOnClickListener {
-            hideSelectionBar()
-            showSessions()
-        }
-        selMore.setOnClickListener {
-            hideSelectionBar()
-            showMenu()
-        }
-        btnDockKeyboard.setOnClickListener { showKeyboard() }
-        btnDockRestart.setOnClickListener { restartSession() }
 
         if (hasStorageAccess()) {
             enterApp()
@@ -231,17 +223,9 @@ class MainActivity : AppCompatActivity() {
         installLogScroll = findViewById(R.id.installLogScroll)
         tvInstallLog = findViewById(R.id.tvInstallLog)
 
-        tvStatus = findViewById(R.id.tvStatus)
         terminalView = findViewById(R.id.terminalView)
         extraKeysTopRow = findViewById(R.id.extraKeysTopRow)
         extraKeysRow = findViewById(R.id.extraKeysRow)
-        btnDockKeyboard = findViewById(R.id.btnDockKeyboard)
-        btnDockRestart = findViewById(R.id.btnDockRestart)
-        selectionBar = findViewById(R.id.selectionBar)
-        selCopy = findViewById(R.id.selCopy)
-        selPaste = findViewById(R.id.selPaste)
-        selSession = findViewById(R.id.selSession)
-        selMore = findViewById(R.id.selMore)
     }
 
     // ------------------------------------------------------------ permissions
@@ -483,10 +467,10 @@ class MainActivity : AppCompatActivity() {
     // ------------------------------------------------------------- install
 
     private fun showInstallScreen() {
-        terminalSession.stop()
+        TerminalSession.stopAll()
         ParrootService.stop(this)
         sessionServiceStarted = false
-        hideSelectionBar(clearSelection = false)
+        finishSelectionActionMode(clearSelection = false)
         screenPermission.visibility = View.GONE
         screenTerminal.visibility = View.GONE
         screenInstall.visibility = View.VISIBLE
@@ -581,17 +565,18 @@ class MainActivity : AppCompatActivity() {
         screenPermission.visibility = View.GONE
         screenInstall.visibility = View.GONE
         screenTerminal.visibility = View.VISIBLE
-        if (terminalSession.isRunning) setStatus("running", ACCENT) else setStatus("starting…", AMBER)
         applyPrefsToUi()
         applyWindowFlags()
 
         if (!webLoaded) {
             webLoaded = true
             terminalView.loadUrl("file:///android_asset/terminal/index.html")
-        } else if (webReady && !terminalSession.isRunning) {
-            startSession(lastCols, lastRows)
-        } else if (webReady && terminalSession.isRunning) {
-            terminalSession.attach(sessionListener)
+        } else if (webReady) {
+            if (TerminalSession.activeSession() == null) {
+                resetTerminalThen { if (!isDestroyed) startSession(lastCols, lastRows) }
+            } else {
+                attachActiveSession()
+            }
         }
     }
 
@@ -664,7 +649,7 @@ class MainActivity : AppCompatActivity() {
                         if (webReady) {
                             terminalView.evaluateJavascript("Parroot.cancelLongPress()", null)
                         }
-                        hideSelectionBar()
+                        finishSelectionActionMode(clearSelection = true)
                     }
                     pinching
                 }
@@ -707,7 +692,7 @@ class MainActivity : AppCompatActivity() {
                         true
                     } else {
                         if (!moved && System.currentTimeMillis() - downTime < 350) {
-                            if (selectionBar.visibility == View.VISIBLE) hideSelectionBar()
+                            if (selectionActionMode != null) finishSelectionActionMode()
                             showKeyboard()
                         }
                         false
@@ -747,15 +732,15 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun onLongPress(x: Int, y: Int, text: String) {
-            runOnUiThread { showSelectionBar(x.toFloat(), y.toFloat(), text) }
+            runOnUiThread { showSelectionActionMode(text) }
         }
 
         @JavascriptInterface
         fun onSelectionChanged(text: String) {
             runOnUiThread {
                 selectedText = text
-                if (text.isEmpty() && selectionBar.visibility == View.VISIBLE) {
-                    hideSelectionBar(clearSelection = false)
+                if (text.isEmpty() && selectionActionMode != null) {
+                    finishSelectionActionMode(clearSelection = false)
                 }
             }
         }
@@ -778,38 +763,84 @@ class MainActivity : AppCompatActivity() {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
 
-    private fun showSelectionBar(pressX: Float, pressY: Float, text: String) {
+    private fun showSelectionActionMode(text: String) {
         selectedText = text
-        selectionBar.visibility = View.INVISIBLE
-        selectionBar.post {
-            val root = selectionBar.parent as? View ?: return@post
-            val rootLoc = IntArray(2)
-            val termLoc = IntArray(2)
-            root.getLocationOnScreen(rootLoc)
-            terminalView.getLocationOnScreen(termLoc)
-            // WebView touch coordinates are CSS pixels (density-independent);
-            // view locations and the selection bar are in physical pixels.
-            val density = resources.displayMetrics.density
-            val rawX = (termLoc[0] - rootLoc[0]) + pressX * density
-            val rawY = (termLoc[1] - rootLoc[1]) + pressY * density
-            val margin = dp(8)
-            val barWidth = selectionBar.width
-            val barHeight = selectionBar.height
-            val maxX = (root.width - barWidth - margin).coerceAtLeast(margin)
-            val x = (rawX - barWidth / 2f).roundToInt().coerceIn(margin, maxX)
-            var y = (rawY - barHeight - dp(14)).toInt()
-            if (y < margin) y = (rawY + dp(28)).toInt()
-            val maxY = (root.height - barHeight - margin).coerceAtLeast(margin)
-            selectionBar.x = x.toFloat()
-            selectionBar.y = y.coerceIn(margin, maxY).toFloat()
-            selectionBar.visibility = View.VISIBLE
+        if (selectionActionMode != null) {
+            selectionActionMode?.invalidate()
+            return
+        }
+        clearSelectionOnModeDestroy = true
+        val callback = object : ActionMode.Callback {
+            override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+                val copy = menu.add(Menu.NONE, MENU_COPY, 0, "Copy")
+                copy.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+                val paste = menu.add(Menu.NONE, MENU_PASTE, 1, "Paste")
+                paste.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+                val session = menu.add(Menu.NONE, MENU_SESSION, 2, "Session")
+                session.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+                val more = menu.add(Menu.NONE, MENU_MORE, 3, "More...")
+                more.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+                return true
+            }
+
+            override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean = false
+
+            override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
+                return when (item.itemId) {
+                    MENU_COPY -> {
+                        copySelection()
+                        true
+                    }
+                    MENU_PASTE -> {
+                        finishSelectionActionMode(clearSelection = true)
+                        pasteFromClipboard()
+                        true
+                    }
+                    MENU_SESSION -> {
+                        finishSelectionActionMode(clearSelection = true)
+                        showSessions()
+                        true
+                    }
+                    MENU_MORE -> {
+                        finishSelectionActionMode(clearSelection = true)
+                        showMenu()
+                        true
+                    }
+                    else -> false
+                }
+            }
+
+            override fun onDestroyActionMode(mode: ActionMode) {
+                selectionActionMode = null
+                if (clearSelectionOnModeDestroy) {
+                    clearTerminalSelection()
+                } else {
+                    selectedText = ""
+                }
+                clearSelectionOnModeDestroy = true
+            }
+        }
+        selectionActionMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            terminalView.startActionMode(callback, ActionMode.TYPE_FLOATING)
+        } else {
+            terminalView.startActionMode(callback)
         }
     }
 
-    private fun hideSelectionBar(clearSelection: Boolean = true) {
-        if (::selectionBar.isInitialized) selectionBar.visibility = View.GONE
+    private fun finishSelectionActionMode(clearSelection: Boolean = true) {
+        clearSelectionOnModeDestroy = clearSelection
+        val mode = selectionActionMode
+        if (mode != null) {
+            mode.finish()
+        } else {
+            clearSelectionOnModeDestroy = true
+            if (clearSelection) clearTerminalSelection() else selectedText = ""
+        }
+    }
+
+    private fun clearTerminalSelection() {
         selectedText = ""
-        if (clearSelection && webReady && !isDestroyed) {
+        if (webReady && !isDestroyed) {
             terminalView.evaluateJavascript("Parroot.clearSelection()", null)
         }
     }
@@ -821,7 +852,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             onTermCopy(text)
         }
-        hideSelectionBar()
+        finishSelectionActionMode(clearSelection = true)
     }
 
     private fun onTermCopy(text: String) {
@@ -845,36 +876,85 @@ class MainActivity : AppCompatActivity() {
         ) {
             return
         }
-        if (terminalSession.isRunning) {
+        if (TerminalSession.activeSession() != null) {
             // Activity was recreated while the shell was alive: replay the
             // retained output instead of starting a brand new session.
-            if (terminalSession.attach(sessionListener)) {
-                terminalSession.resize(preinstallManager.rootfsDir, cols, rows)
-                setStatus("running", ACCENT)
-                appendLog("[OK] Reattached to the running session (${cols}x${rows})")
-            }
+            attachActiveSession()
         } else {
             startSession(cols, rows)
+        }
+    }
+
+    private fun attachActiveSession() {
+        val session = TerminalSession.activeSession() ?: return
+        if (session.attach(sessionListener)) {
+            session.resize(preinstallManager.rootfsDir, lastCols, lastRows)
+            appendLog("[OK] Reattached to session ${session.number} (${lastCols}x${lastRows})")
         }
     }
 
     private fun onTermResize(cols: Int, rows: Int) {
         lastCols = cols
         lastRows = rows
-        if (terminalSession.isRunning) {
-            terminalSession.resize(preinstallManager.rootfsDir, cols, rows)
-        }
+        TerminalSession.resizeActive(preinstallManager.rootfsDir, cols, rows)
     }
 
     private fun startSession(cols: Int, rows: Int) {
         if (!preinstallManager.isInstalled()) return
         lastCols = cols
         lastRows = rows
-        setStatus("starting…", AMBER)
-        val started = terminalSession.start(preinstallManager.rootfsDir, cols, rows, sessionListener)
-        if (started) {
-            setStatus("running", ACCENT)
-            appendLog("[OK] Terminal session started (${cols}x${rows})")
+        startSessionService()
+        val session = TerminalSession.startNew(
+            preinstallManager.rootfsDir,
+            cols,
+            rows,
+            sessionListener
+        )
+        if (session != null) {
+            appendLog("[OK] Terminal session ${session.number} started (${cols}x${rows})")
+        }
+    }
+
+    private fun resetTerminalThen(action: () -> Unit) {
+        if (webReady && !isDestroyed) {
+            terminalView.evaluateJavascript("Parroot.reset()") { _ ->
+                if (!isDestroyed) action()
+            }
+        } else {
+            action()
+        }
+    }
+
+    private fun newSession() {
+        if (!preinstallManager.isInstalled()) {
+            showInstallScreen()
+            return
+        }
+        finishSelectionActionMode(clearSelection = true)
+        clearLatches()
+        // Stop the old shell's output from landing in the cleared terminal.
+        TerminalSession.detach(sessionListener)
+        resetTerminalThen {
+            if (!isDestroyed) startSession(lastCols, lastRows)
+        }
+    }
+
+    private fun switchToSession(number: Int) {
+        if (!preinstallManager.isInstalled()) return
+        val target = TerminalSession.findSession(number) ?: return
+        finishSelectionActionMode(clearSelection = true)
+        clearLatches()
+        TerminalSession.detach(sessionListener)
+        resetTerminalThen {
+            if (isDestroyed) return@resetTerminalThen
+            val switched = TerminalSession.switchTo(target, sessionListener)
+            if (switched != null) {
+                switched.resize(preinstallManager.rootfsDir, lastCols, lastRows)
+                appendLog("[OK] Switched to session ${switched.number} (${lastCols}x${lastRows})")
+            } else {
+                appendLog("[!] Session $number is no longer running.")
+                attachActiveSession()
+            }
         }
     }
 
@@ -883,25 +963,31 @@ class MainActivity : AppCompatActivity() {
             showInstallScreen()
             return
         }
-        hideSelectionBar()
-        terminalSession.stop()
+        finishSelectionActionMode(clearSelection = true)
         clearLatches()
-        // If the session was stopped from the notification, the service is
+        // If the sessions were stopped from the notification, the service is
         // gone too; bring it back with the fresh session.
         startSessionService()
-        if (webReady) {
-            terminalView.evaluateJavascript("Parroot.reset()", null)
-            startSession(lastCols, lastRows)
-        } else {
-            showTerminalScreen()
+        TerminalSession.detach(sessionListener)
+        resetTerminalThen {
+            if (isDestroyed) return@resetTerminalThen
+            val session = TerminalSession.restartActive(
+                preinstallManager.rootfsDir,
+                lastCols,
+                lastRows,
+                sessionListener
+            )
+            if (session != null) {
+                appendLog("[OK] Terminal session ${session.number} restarted (${lastCols}x${lastRows})")
+            }
         }
     }
 
     private fun onTermInput(data: String) {
         if (data.isEmpty()) return
-        if (selectionBar.visibility == View.VISIBLE) hideSelectionBar()
+        if (selectionActionMode != null) finishSelectionActionMode(clearSelection = true)
         if (!ctrlLatch && !altLatch) {
-            terminalSession.writeString(data)
+            TerminalSession.writeActiveString(data)
             return
         }
         val sb = StringBuilder()
@@ -925,7 +1011,7 @@ class MainActivity : AppCompatActivity() {
             sb.append(data)
         }
         clearLatches()
-        terminalSession.writeString(sb.toString())
+        TerminalSession.writeActiveString(sb.toString())
     }
 
     private fun showKeyboard() {
@@ -939,11 +1025,6 @@ class MainActivity : AppCompatActivity() {
         if (!webReady) return
         val b64 = Base64.encodeToString(text.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
         terminalView.evaluateJavascript("Parroot.write('$b64')", null)
-    }
-
-    private fun setStatus(state: String, color: Int) {
-        tvStatus.text = "${AbiCatalog.detected()} · $state"
-        tvStatus.setTextColor(color)
     }
 
     // ---------------------------------------------------------- extra keys
@@ -997,7 +1078,7 @@ class MainActivity : AppCompatActivity() {
                 1f
             )
             setOnClickListener { view ->
-                if (selectionBar.visibility == View.VISIBLE) hideSelectionBar()
+                if (selectionActionMode != null) finishSelectionActionMode(clearSelection = true)
                 when (spec.toggle) {
                     TOGGLE_CTRL -> {
                         ctrlLatch = !ctrlLatch
@@ -1009,7 +1090,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     else -> {
                         clearLatches()
-                        terminalSession.writeString(spec.data ?: "")
+                        TerminalSession.writeActiveString(spec.data ?: "")
                     }
                 }
             }
@@ -1139,19 +1220,43 @@ class MainActivity : AppCompatActivity() {
             val summary = view.findViewById<TextView>(R.id.tvSessionSummary)
             val list = view.findViewById<LinearLayout>(R.id.sessionsList)
             list.removeAllViews()
-            val info = terminalSession.currentInfo()
-            if (info == null) {
-                summary.text = "No running session."
+            val sessions = TerminalSession.listInfos()
+            val activeNumber = TerminalSession.activeNumber()
+            summary.text = when (sessions.size) {
+                0 -> "No running session."
+                1 -> "1 session running"
+                else -> "${sessions.size} sessions running"
+            }
+            val timeFormat = DateFormat.getTimeFormat(this)
+            val rippleAttr = TypedValue()
+            theme.resolveAttribute(android.R.attr.selectableItemBackground, rippleAttr, true)
+            val rowBackground = if (rippleAttr.resourceId != 0) {
+                ContextCompat.getDrawable(this, rippleAttr.resourceId)
             } else {
-                summary.text = "1 session running"
-                val started = DateFormat.getTimeFormat(this).format(Date(info.startedAt))
+                null
+            }
+            for (info in sessions) {
+                val isActive = info.number == activeNumber
+                val started = timeFormat.format(Date(info.startedAt))
                 val row = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     setPadding(dp(20), dp(8), dp(20), dp(10))
+                    isClickable = true
+                    isFocusable = true
+                    background = rowBackground?.constantState?.newDrawable()?.mutate()
+                    setOnClickListener {
+                        dialog.dismiss()
+                        if (!isActive) switchToSession(info.number)
+                    }
                 }
                 row.addView(TextView(this).apply {
-                    text = "session ${info.number}"
-                    setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_body))
+                    text = if (isActive) "session ${info.number}  ·  active" else "session ${info.number}"
+                    setTextColor(
+                        ContextCompat.getColor(
+                            this@MainActivity,
+                            if (isActive) R.color.accent else R.color.text_body
+                        )
+                    )
                     textSize = 15f
                 })
                 row.addView(TextView(this).apply {
@@ -1167,6 +1272,10 @@ class MainActivity : AppCompatActivity() {
                     setPadding(0, dp(2), 0, 0)
                 })
                 list.addView(row)
+            }
+            view.findViewById<View>(R.id.btnNewSession).setOnClickListener {
+                dialog.dismiss()
+                newSession()
             }
             view.findViewById<View>(R.id.rowCloseSessions).setOnClickListener {
                 dialog.dismiss()
@@ -1187,7 +1296,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         clearLatches()
-        terminalSession.writeString(text)
+        TerminalSession.writeActiveString(text)
     }
 
     private fun changeFontSize(delta: Int, label: TextView) {
@@ -1292,8 +1401,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onBackPressed() {
-        if (selectionBar.visibility == View.VISIBLE) {
-            hideSelectionBar()
+        if (selectionActionMode != null) {
+            finishSelectionActionMode(clearSelection = true)
             return
         }
         val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
@@ -1312,10 +1421,15 @@ class MainActivity : AppCompatActivity() {
         if (TerminalSession.externalStopHandler === stopHandler) {
             TerminalSession.externalStopHandler = null
         }
-        // Only detach this UI. The session (and its foreground service) keep
-        // running so returning to the app continues the old shell instead of
-        // starting a new one.
-        terminalSession.detach(sessionListener)
+        if (TerminalSession.activeReplacedHandler === activeReplacedHandler) {
+            TerminalSession.activeReplacedHandler = null
+        }
+        selectionActionMode?.finish()
+        selectionActionMode = null
+        // Only detach this UI. The sessions (and their foreground service)
+        // keep running so returning to the app continues the old shells
+        // instead of starting new ones.
+        TerminalSession.detach(sessionListener)
         super.onDestroy()
     }
 
@@ -1328,9 +1442,10 @@ class MainActivity : AppCompatActivity() {
         private const val TOGGLE_CTRL = "ctrl"
         private const val TOGGLE_ALT = "alt"
 
-        private val ACCENT = Color.parseColor("#FE8019")
-        private val AMBER = Color.parseColor("#FABD2F")
-        private val DANGER = Color.parseColor("#FF6250")
+        private const val MENU_COPY = 1
+        private const val MENU_PASTE = 2
+        private const val MENU_SESSION = 3
+        private const val MENU_MORE = 4
 
         private const val MAX_LOG_CHARS = 64 * 1024
     }

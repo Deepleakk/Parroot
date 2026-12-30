@@ -77,13 +77,16 @@
 }
 
 .xterm .composition-view {
-    /* TODO: Composition position got messed up somewhere */
-    background: #000;
-    color: #FFF;
+    /* Android IME composes every Latin word; keep the view invisible so it
+       never paints a black box over the terminal text or block cursor. */
+    background: transparent;
+    color: transparent;
+    opacity: 0;
     display: none;
     position: absolute;
     white-space: nowrap;
     z-index: 1;
+    pointer-events: none;
 }
 
 .xterm .composition-view.active {

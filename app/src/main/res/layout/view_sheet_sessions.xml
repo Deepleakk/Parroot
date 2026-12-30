@@ -49,6 +49,21 @@
             android:orientation="vertical" />
 
         <Button
+            android:id="@+id/btnNewSession"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="?attr/selectableItemBackground"
+            android:gravity="start|center_vertical"
+            android:minHeight="48dp"
+            android:paddingStart="20dp"
+            android:paddingEnd="20dp"
+            android:stateListAnimator="@null"
+            android:text="New session"
+            android:textAllCaps="false"
+            android:textColor="@color/accent"
+            android:textSize="15sp" />
+
+        <Button
             android:id="@+id/rowCloseSessions"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
