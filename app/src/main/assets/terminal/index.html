@@ -24,7 +24,7 @@
     width: 100%;
     height: 100%;
     overflow: hidden;
-    background: #282828;
+    background: var(--bg, #282828);
     -webkit-tap-highlight-color: transparent;
     -webkit-user-select: none;
     -webkit-touch-callout: none;
@@ -38,13 +38,14 @@
     right: 0;
     bottom: 0;
     padding: 8px 6px 6px 6px;
-    background: #282828;
+    background: var(--bg, #282828);
+    touch-action: none;
   }
   #term .xterm {
     height: 100%;
   }
   .xterm .xterm-viewport {
-    background-color: #282828 !important;
+    background-color: var(--bg, #282828) !important;
     scrollbar-width: none;
   }
   .xterm .xterm-viewport::-webkit-scrollbar {
@@ -78,11 +79,12 @@
     content: "";
     position: absolute;
     left: 6px;
-    top: 12px;
+    top: 10px;
     width: 16px;
     height: 16px;
-    border-radius: 50%;
-    background: #fe8019;
+    border-radius: 50% 0 50% 50%;
+    transform: rotate(-45deg);
+    background: var(--accent, #fe8019);
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
   }
   .parroot-handle::after {
@@ -91,13 +93,14 @@
     left: 13px;
     top: 0;
     width: 2px;
-    height: 15px;
+    height: 13px;
     border-radius: 1px;
-    background: #fe8019;
+    background: var(--accent, #fe8019);
   }
   .parroot-handle.above::before {
     top: auto;
-    bottom: 12px;
+    bottom: 2px;
+    transform: rotate(135deg);
   }
   .parroot-handle.above::after {
     top: auto;

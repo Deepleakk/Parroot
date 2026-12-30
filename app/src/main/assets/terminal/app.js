@@ -26,6 +26,90 @@
   var fit = null;
   var started = false;
 
+  var HANDLE_HEIGHT = 30;
+  var HANDLE_PAD = 20; // distance from the text row to the knob centre
+
+  var DEFAULT_PALETTE = {
+    bg: "#282828", surface: "#32302f", surfaceAlt: "#3c3836", line: "#504945",
+    textPrimary: "#fbf1c7", textBody: "#ebdbb2", textSecondary: "#bdae93",
+    accent: "#fe8019", accentDim: "#4a2a17", danger: "#ff6250",
+    warning: "#fabd2f", selectionBg: "#d5c4a1", selectionFg: "#282828",
+    ansi: [
+      "#282828", "#cc241d", "#98971a", "#d79921", "#458588", "#b16286",
+      "#689d6a", "#a89984", "#928374", "#fb4934", "#b8bb26", "#fabd2f",
+      "#83a598", "#d3869b", "#8ec07c", "#ebdbb2"
+    ]
+  };
+  var currentPalette = DEFAULT_PALETTE;
+  var currentFontFamily = "JetBrains Mono";
+  var customFontFace = null;
+
+  function normalizePalette(p) {
+    if (!p) return currentPalette;
+    if (typeof p === "string") {
+      try { p = JSON.parse(p); } catch (e) { return currentPalette; }
+    }
+    var out = {};
+    for (var k in DEFAULT_PALETTE) {
+      if (Object.prototype.hasOwnProperty.call(DEFAULT_PALETTE, k)) {
+        out[k] = (typeof p[k] === "string" && p[k]) ? p[k] : DEFAULT_PALETTE[k];
+      }
+    }
+    out.ansi = (p.ansi && p.ansi.length === 16) ? p.ansi.slice() : DEFAULT_PALETTE.ansi.slice();
+    return out;
+  }
+
+  function xtermTheme(p) {
+    return {
+      background: p.bg,
+      foreground: p.textBody,
+      cursor: p.accent,
+      cursorAccent: p.bg,
+      selectionBackground: p.selectionBg,
+      selectionForeground: p.selectionFg,
+      selectionInactiveBackground: p.line,
+      black: p.ansi[0], red: p.ansi[1], green: p.ansi[2], yellow: p.ansi[3],
+      blue: p.ansi[4], magenta: p.ansi[5], cyan: p.ansi[6], white: p.ansi[7],
+      brightBlack: p.ansi[8], brightRed: p.ansi[9], brightGreen: p.ansi[10],
+      brightYellow: p.ansi[11], brightBlue: p.ansi[12], brightPurple: p.ansi[13],
+      brightCyan: p.ansi[14], brightWhite: p.ansi[15]
+    };
+  }
+
+  function applyCssPalette(p) {
+    var root = document.documentElement;
+    if (!root) return;
+    root.style.setProperty("--bg", p.bg);
+    root.style.setProperty("--surface", p.surface);
+    root.style.setProperty("--surface-alt", p.surfaceAlt);
+    root.style.setProperty("--line", p.line);
+    root.style.setProperty("--fg", p.textBody);
+    root.style.setProperty("--fg-primary", p.textPrimary);
+    root.style.setProperty("--fg-secondary", p.textSecondary);
+    root.style.setProperty("--accent", p.accent);
+    root.style.setProperty("--accent-dim", p.accentDim);
+    root.style.setProperty("--danger", p.danger);
+    root.style.setProperty("--warning", p.warning);
+  }
+
+  function applyPalette(p) {
+    currentPalette = normalizePalette(p);
+    applyCssPalette(currentPalette);
+    if (term) term.options.theme = xtermTheme(currentPalette);
+  }
+
+  function fontStack(name) {
+    return '"' + name + '", "JetBrains Mono", "Fira Code", "Roboto Mono", monospace';
+  }
+
+  function applyFontFamily(name) {
+    currentFontFamily = name || "JetBrains Mono";
+    if (term) {
+      term.options.fontFamily = fontStack(currentFontFamily);
+      fitNow();
+    }
+  }
+
   function bridge() {
     return (typeof AndroidBridge !== "undefined") ? AndroidBridge : null;
   }
@@ -201,7 +285,13 @@
       right = m.rect.left + (o.end.col + 1) * m.cellW;
     }
     var top = m.rect.top + rowView * m.cellH;
-    return { left: left, top: top, right: right, bottom: top + m.cellH };
+    var bottom = top + m.cellH;
+    // Clear only the side where the anchor-row handle sits (the teardrop is
+    // 30 CSS px tall including its stem), so the floating bar stays close to
+    // the selected line instead of floating a full handle above and below.
+    if (handleAboveForRow(rowView, m)) top -= HANDLE_HEIGHT;
+    else bottom += HANDLE_HEIGHT;
+    return { left: left, top: top, right: right, bottom: bottom };
   }
 
   function reportSelection(active) {
@@ -220,6 +310,18 @@
     }
   }
 
+  function handleAboveForRow(rowView, m) {
+    var host = document.getElementById("term");
+    var containerBottom = host ? host.getBoundingClientRect().bottom : window.innerHeight;
+    var yTop = m.rect.top + rowView * m.cellH;
+    var yBottom = yTop + m.cellH;
+    var spaceBelow = containerBottom - yBottom;
+    var spaceAbove = yTop;
+    if (spaceBelow >= HANDLE_HEIGHT) return false;
+    if (spaceAbove >= HANDLE_HEIGHT) return true;
+    return spaceAbove > spaceBelow;
+  }
+
   function positionHandles() {
     if (!handleStart || !handleEnd) return;
     var m = screenMetrics();
@@ -229,8 +331,6 @@
       return;
     }
     var buf = term.buffer.active;
-    var host = document.getElementById("term");
-    var containerBottom = host ? host.getBoundingClientRect().bottom : window.innerHeight;
     // Each handle stays attached to its own endpoint even after the two
     // endpoints cross, so the knob under the finger never jumps away.
     var cmp = compareCells(selection.start, selection.end);
@@ -245,14 +345,8 @@
       }
       var x = m.rect.left + (cell.col + (isRightEdge ? 1 : 0)) * m.cellW;
       var yTop = m.rect.top + rowView * m.cellH;
-      var yBottom = yTop + m.cellH;
-      var spaceBelow = containerBottom - yBottom;
-      var spaceAbove = yTop;
-      var above;
-      if (spaceBelow >= 30) above = false;
-      else if (spaceAbove >= 30) above = true;
-      else above = spaceAbove > spaceBelow;
-      var y = above ? yTop : yBottom;
+      var above = handleAboveForRow(rowView, m);
+      var y = above ? yTop : yTop + m.cellH;
       el.style.display = "block";
       el.style.left = x + "px";
       el.style.top = y + "px";
@@ -368,7 +462,7 @@
       dragBase = null;
       // The knob sits 20 CSS px outside the cell edge; subtract that offset
       // so grabbing the knob keeps the endpoint on the same row.
-      var bias = el.classList.contains("above") ? 20 : -20;
+      var bias = el.classList.contains("above") ? HANDLE_PAD : -HANDLE_PAD;
       var t = ev.touches[0];
       edgePoint = { x: t.clientX, y: t.clientY, bias: bias };
     }, { passive: false });
@@ -378,7 +472,7 @@
       ev.preventDefault();
       ev.stopPropagation();
       var t = ev.touches[0];
-      var bias = el.classList.contains("above") ? 20 : -20;
+      var bias = el.classList.contains("above") ? HANDLE_PAD : -HANDLE_PAD;
       applyDragPoint(t.clientX, t.clientY, bias);
       updateEdgeScroll({ x: t.clientX, y: t.clientY, bias: bias });
     }, { passive: false });
@@ -455,12 +549,113 @@
     scheduleHandles();
   }
 
+  // ---- inertial single-finger scrolling ------------------------------------
+  //
+  // xterm's stock touch handler moves scrollTop 1:1 and stops dead on lift.
+  // We take over vertical drags after a small slop, scroll the viewport
+  // directly, sample the recent finger speed and hand a decaying fling to
+  // requestAnimationFrame so lifting the finger glides to a slow stop.
+
+  var scrollViewport = null;
+  var fling = null;
+  var scrollNoteFrame = 0;
+  var SCROLL_SLOP = 8;
+  var FLING_DECAY = 0.95;
+  var FLING_MIN = 0.02;
+  var FLING_MAX = 4.5;
+
+  function getViewport() {
+    if (scrollViewport && scrollViewport.isConnected) return scrollViewport;
+    scrollViewport = document.querySelector("#term .xterm-viewport");
+    if (!scrollViewport && term && term._core && term._core.viewport) {
+      scrollViewport = term._core.viewport._viewportElement || null;
+    }
+    return scrollViewport;
+  }
+
+  function stopFling() {
+    if (fling) {
+      if (fling.frame) window.cancelAnimationFrame(fling.frame);
+      fling = null;
+    }
+  }
+
+  function noteUserScrolled() {
+    if (scrollNoteFrame) return;
+    scrollNoteFrame = window.requestAnimationFrame(function () {
+      scrollNoteFrame = 0;
+      if (selection && term) {
+        selection.pinLine = term.buffer.active.viewportY;
+        scheduleHandles();
+      }
+    });
+  }
+
+  function scrollByPixels(delta) {
+    var v = getViewport();
+    if (!v || !delta) return false;
+    var before = v.scrollTop;
+    var max = Math.max(0, v.scrollHeight - v.clientHeight);
+    var next = Math.max(0, Math.min(max, before + delta));
+    if (Math.abs(next - before) < 0.01) return false;
+    v.scrollTop = next;
+    if (selection) noteUserScrolled();
+    return true;
+  }
+
+  function startFling(velocity) {
+    stopFling();
+    if (!isFinite(velocity)) return;
+    if (velocity > FLING_MAX) velocity = FLING_MAX;
+    if (velocity < -FLING_MAX) velocity = -FLING_MAX;
+    if (Math.abs(velocity) < 0.05) return;
+    var state = {
+      velocity: velocity,
+      last: (window.performance && performance.now) ? performance.now() : Date.now(),
+      frame: 0
+    };
+    fling = state;
+    function step(now) {
+      if (fling !== state) return;
+      var dt = now - state.last;
+      state.last = now;
+      if (!(dt > 0)) dt = 16.67;
+      if (dt > 32) dt = 32;
+      var moved = scrollByPixels(state.velocity * dt);
+      state.velocity *= Math.pow(FLING_DECAY, dt / 16.6667);
+      if (!moved || Math.abs(state.velocity) < FLING_MIN) {
+        fling = null;
+        return;
+      }
+      state.frame = window.requestAnimationFrame(step);
+    }
+    state.frame = window.requestAnimationFrame(step);
+  }
+
   function installTouchSelection(el) {
     var timer = null;
     var downX = 0;
     var downY = 0;
     var moved = false;
     var tapClears = false;
+    var scrollTracking = false;
+    var scrollDragging = false;
+    var scrollLastY = 0;
+    var scrollSamples = [];
+
+    function resetScrollGesture() {
+      scrollTracking = false;
+      scrollDragging = false;
+      scrollSamples = [];
+    }
+
+    function sampleScroll(y) {
+      var now = (window.performance && performance.now) ? performance.now() : Date.now();
+      scrollSamples.push({ y: y, t: now });
+      while (scrollSamples.length > 2 && now - scrollSamples[0].t > 120) {
+        scrollSamples.shift();
+      }
+    }
 
     function cancelTimer() {
       if (timer) {
@@ -481,11 +676,13 @@
     // long-press drag is extending a selection this listener must intercept
     // the event before it reaches xterm.
     el.addEventListener("touchstart", function (ev) {
+      stopFling();
       if (ev.target && ev.target.classList &&
           ev.target.classList.contains("parroot-handle")) {
         return;
       }
       cancelTimer();
+      resetScrollGesture();
       if (ev.touches.length !== 1) {
         activeDrag = false;
         dragBase = null;
@@ -498,10 +695,15 @@
       downY = t.clientY;
       moved = false;
       tapClears = !!selection;
+      scrollTracking = true;
+      scrollLastY = downY;
+      sampleScroll(downY);
       timer = setTimeout(function () {
         timer = null;
         if (moved) return;
         if (!beginSelectionAt(downX, downY)) return;
+        scrollTracking = false;
+        scrollDragging = false;
         tapClears = false;
         activeDrag = true;
         dragBase = {
@@ -534,6 +736,7 @@
         activeDrag = false;
         dragBase = null;
         tapClears = false;
+        resetScrollGesture();
         stopEdgeTimer();
         return;
       }
@@ -545,16 +748,58 @@
         updateEdgeScroll({ x: t.clientX, y: t.clientY, bias: 0 });
         return;
       }
-      if (Math.abs(t.clientX - downX) > 10 || Math.abs(t.clientY - downY) > 10) {
-        moved = true;
-        tapClears = false;
-        cancelTimer();
+      if (scrollDragging) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        scrollByPixels(-(t.clientY - scrollLastY));
+        scrollLastY = t.clientY;
+        sampleScroll(t.clientY);
+        return;
+      }
+      if (scrollTracking) {
+        var dx = t.clientX - downX;
+        var dy = t.clientY - downY;
+        if (Math.abs(dx) > 10 || Math.abs(dy) > 10) {
+          moved = true;
+          tapClears = false;
+          cancelTimer();
+        }
+        if (Math.abs(dy) > SCROLL_SLOP && Math.abs(dy) >= Math.abs(dx)) {
+          cancelTimer();
+          moved = true;
+          tapClears = false;
+          scrollDragging = true;
+          ev.preventDefault();
+          ev.stopPropagation();
+          // Start the velocity window at the slop crossing so the initial
+          // finger travel (which may have happened long before the move)
+          // cannot inflate the fling speed.
+          scrollSamples = [];
+          sampleScroll(t.clientY);
+          scrollByPixels(-(t.clientY - downY));
+          scrollLastY = t.clientY;
+        }
       }
     }, { passive: false, capture: true });
 
     el.addEventListener("touchend", function (ev) {
       if (dragSource) return;
       cancelTimer();
+      if (scrollDragging) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        var now = (window.performance && performance.now) ? performance.now() : Date.now();
+        var first = scrollSamples[0];
+        var last = scrollSamples[scrollSamples.length - 1];
+        if (first && last && last !== first && now - last.t < 80) {
+          var dt = last.t - first.t;
+          if (dt > 4) startFling(-(last.y - first.y) / dt);
+        }
+        resetScrollGesture();
+        tapClears = false;
+        return;
+      }
+      resetScrollGesture();
       if (activeDrag) {
         activeDrag = false;
         dragBase = null;
@@ -571,6 +816,7 @@
       if (dragSource) return;
       cancelTimer();
       tapClears = false;
+      resetScrollGesture();
       if (activeDrag) {
         activeDrag = false;
         dragBase = null;
@@ -730,17 +976,25 @@
   window.Parroot = {
     init: function (opts) {
       opts = opts || {};
+      if (opts.palette) applyPalette(opts.palette);
+      if (opts.fontFamily && !opts.customFont) {
+        currentFontFamily = opts.fontFamily;
+      }
       if (term) {
         if (opts.fontSize) {
           term.options.fontSize = opts.fontSize;
           fitNow();
         }
         term.options.cursorBlink = animationsEnabled();
+        applyPalette(currentPalette);
+        term.options.fontFamily = fontStack(currentFontFamily);
+        fitNow();
         return;
       }
 
+      applyCssPalette(currentPalette);
       term = new Terminal({
-        fontFamily: '"JetBrains Mono", "Fira Code", "Roboto Mono", monospace',
+        fontFamily: fontStack(currentFontFamily),
         fontSize: opts.fontSize || 13,
         lineHeight: 1.12,
         letterSpacing: 0,
@@ -751,31 +1005,7 @@
         allowTransparency: false,
         convertEol: false,
         windowsMode: false,
-        theme: {
-          background: "#282828",
-          foreground: "#ebdbb2",
-          cursor: "#fe8019",
-          cursorAccent: "#282828",
-          selectionBackground: "#d5c4a1",
-          selectionForeground: "#282828",
-          selectionInactiveBackground: "#504945",
-          black: "#282828",
-          red: "#cc241d",
-          green: "#98971a",
-          yellow: "#d79921",
-          blue: "#458588",
-          magenta: "#b16286",
-          cyan: "#689d6a",
-          white: "#a89984",
-          brightBlack: "#928374",
-          brightRed: "#fb4934",
-          brightGreen: "#b8bb26",
-          brightYellow: "#fabd2f",
-          brightBlue: "#83a598",
-          brightPurple: "#d3869b",
-          brightCyan: "#8ec07c",
-          brightWhite: "#ebdbb2"
-        }
+        theme: xtermTheme(currentPalette)
       });
 
       fit = new FitAddon.FitAddon();
@@ -886,6 +1116,62 @@
 
     setCursorBlink: function (enabled) {
       if (term) term.options.cursorBlink = !!enabled;
+    },
+
+    setPalette: function (palette) {
+      applyPalette(palette);
+    },
+
+    setFontFamily: function (name) {
+      if (customFontFace && document.fonts && document.fonts.delete) {
+        try { document.fonts.delete(customFontFace); } catch (e) { /* ignore */ }
+        customFontFace = null;
+      }
+      applyFontFamily(name || "JetBrains Mono");
+    },
+
+    setCustomFont: function (b64) {
+      if (!b64) {
+        applyFontFamily("JetBrains Mono");
+        return;
+      }
+      var family = "ParrootCustom";
+      var src = "url(data:font/ttf;base64," + b64 + ")";
+      if (typeof FontFace !== "undefined" && document.fonts && document.fonts.add) {
+        var face;
+        try {
+          face = new FontFace(family, src);
+        } catch (e) {
+          applyFontFamily("JetBrains Mono");
+          return;
+        }
+        face.load().then(function (loaded) {
+          try {
+            var stale = [];
+            document.fonts.forEach(function (f) {
+              if (f.family === family || f.family === '"' + family + '"') stale.push(f);
+            });
+            for (var i = 0; i < stale.length; i++) {
+              try { document.fonts.delete(stale[i]); } catch (e) { /* ignore */ }
+            }
+          } catch (e) { /* ignore */ }
+          try { document.fonts.add(loaded); } catch (e) { /* ignore */ }
+          customFontFace = loaded;
+          applyFontFamily(family);
+        }).catch(function () {
+          applyFontFamily("JetBrains Mono");
+        });
+        return;
+      }
+      var style = document.getElementById("parroot-custom-font");
+      if (!style) {
+        style = document.createElement("style");
+        style.id = "parroot-custom-font";
+        document.head.appendChild(style);
+      }
+      style.textContent = "@font-face{font-family:\"" + family +
+        "\";src:" + src + " format(\"truetype\");}";
+      applyFontFamily(family);
     },
 
     cancelLongPress: function () {

@@ -42,6 +42,7 @@ class TerminalSession private constructor(
 
     data class SessionInfo(
         val number: Int,
+        val name: String,
         val cols: Int,
         val rows: Int,
         val startedAt: Long,
@@ -78,6 +79,14 @@ class TerminalSession private constructor(
     var rootfsPath: String = ""
         private set
 
+    @Volatile
+    var name: String = "Session $number"
+
+    fun rename(newName: String) {
+        val clean = newName.trim().replace('\n', ' ').take(40)
+        if (clean.isNotEmpty()) name = clean
+    }
+
     private val pending = ByteArrayOutputStream()
     private var flushScheduled = false
 
@@ -90,7 +99,7 @@ class TerminalSession private constructor(
 
     fun currentInfo(): SessionInfo? {
         if (!isRunning) return null
-        return SessionInfo(number, lastCols, lastRows, startedAt, rootfsPath)
+        return SessionInfo(number, name, lastCols, lastRows, startedAt, rootfsPath)
     }
 
     private val flushRunnable = Runnable {
@@ -510,6 +519,35 @@ class TerminalSession private constructor(
         /** Finds a running session by its visible number. */
         fun findSession(number: Int): TerminalSession? = synchronized(sessionLock) {
             sessions.firstOrNull { it.number == number && it.isRunning }
+        }
+
+        /**
+         * Stops and removes one session. Returns true when it was the active
+         * session, so the caller knows to reset the terminal and attach to the
+         * replacement (if any).
+         */
+        fun deleteSession(session: TerminalSession, listener: Listener): Boolean {
+            val wasActive: Boolean
+            val remaining: List<TerminalSession>
+            synchronized(sessionLock) {
+                session.detach(listener)
+                sessions.remove(session)
+                wasActive = active === session
+                if (wasActive) {
+                    active = sessions.lastOrNull { it.isRunning }
+                }
+                remaining = sessions.filter { it.isRunning }
+            }
+            session.stop()
+            val app = application
+            if (app != null) {
+                if (remaining.isEmpty()) {
+                    ParrootService.stop(app)
+                } else {
+                    ParrootService.refresh(app)
+                }
+            }
+            return wasActive
         }
 
         /** Makes a running session active again; returns it or null. */

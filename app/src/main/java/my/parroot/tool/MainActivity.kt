@@ -10,17 +10,24 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.graphics.drawable.StateListDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.PowerManager
 import android.provider.Settings
-import android.text.format.DateFormat
+import android.text.InputType
+import android.text.TextUtils
 import android.util.Base64
 import android.util.TypedValue
 import android.view.ActionMode
@@ -34,31 +41,42 @@ import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
+import android.view.animation.AccelerateInterpolator
+import android.view.animation.DecelerateInterpolator
 import android.view.inputmethod.InputMethodManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
+import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.appcompat.widget.SwitchCompat
+import androidx.appcompat.widget.AppCompatTextView
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.widget.TextViewCompat
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import my.parroot.tool.abi.AbiCatalog
 import my.parroot.tool.proot.PreinstallManager
 import my.parroot.tool.proot.ProotRunner
 import my.parroot.tool.proot.TerminalSession
 import my.parroot.tool.service.ParrootService
 import my.parroot.tool.ui.AppPrefs
-import java.util.Date
+import my.parroot.tool.ui.ParrootPalette
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -100,8 +118,19 @@ class MainActivity : AppCompatActivity() {
 
     // ------------------------------------------------------------ terminal
     private lateinit var terminalView: WebView
+    private lateinit var extraKeysDivider: View
     private lateinit var extraKeysTopRow: LinearLayout
     private lateinit var extraKeysRow: LinearLayout
+
+    private lateinit var screenSettings: View
+    private lateinit var settingsContent: LinearLayout
+    private lateinit var settingsScroll: ScrollView
+
+    private lateinit var sessionDrawer: View
+    private lateinit var drawerScrim: View
+    private lateinit var drawerPanel: LinearLayout
+    private lateinit var drawerSessionList: LinearLayout
+    private lateinit var btnAddSession: TextView
 
     // Framework floating ActionMode shown on long-press over the terminal.
     // selectionRect is the selected area in WebView pixels; the floating bar
@@ -131,8 +160,14 @@ class MainActivity : AppCompatActivity() {
 
     private var ctrlLatch = false
     private var altLatch = false
+    private var shiftLatch = false
     private var ctrlKeyView: TextView? = null
     private var altKeyView: TextView? = null
+    private var shiftKeyView: TextView? = null
+
+    private var settingsOpen = false
+    private var drawerOpen = false
+    private var fontJob: Job? = null
 
     // Long-press selection and pinch-to-zoom state.
     private var selectedText = ""
@@ -206,6 +241,9 @@ class MainActivity : AppCompatActivity() {
         setupTerminalWebView()
         setupTerminalTouch()
         setupExtraKeys()
+        setupSettings()
+        setupDrawer()
+        applyPaletteTheme()
 
         if (hasStorageAccess()) {
             enterApp()
@@ -229,8 +267,19 @@ class MainActivity : AppCompatActivity() {
         tvInstallLog = findViewById(R.id.tvInstallLog)
 
         terminalView = findViewById(R.id.terminalView)
+        extraKeysDivider = findViewById(R.id.extraKeysDivider)
         extraKeysTopRow = findViewById(R.id.extraKeysTopRow)
         extraKeysRow = findViewById(R.id.extraKeysRow)
+
+        screenSettings = findViewById(R.id.screenSettings)
+        settingsContent = findViewById(R.id.settingsContent)
+        settingsScroll = findViewById(R.id.settingsScroll)
+
+        sessionDrawer = findViewById(R.id.sessionDrawer)
+        drawerScrim = findViewById(R.id.drawerScrim)
+        drawerPanel = findViewById(R.id.drawerPanel)
+        drawerSessionList = findViewById(R.id.drawerSessionList)
+        btnAddSession = findViewById(R.id.btnAddSession)
     }
 
     // ------------------------------------------------------------ permissions
@@ -422,6 +471,7 @@ class MainActivity : AppCompatActivity() {
             }
             .setCancelable(false)
             .show()
+            .also { themeDialog(it) }
     }
 
     private fun isIgnoringBatteryOptimizations(): Boolean {
@@ -587,7 +637,7 @@ class MainActivity : AppCompatActivity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun setupTerminalWebView() {
-        terminalView.setBackgroundColor(Color.parseColor("#282828"))
+        terminalView.setBackgroundColor(prefs.currentPalette().bg)
         terminalView.settings.javaScriptEnabled = true
         terminalView.settings.allowFileAccess = true
         terminalView.settings.domStorageEnabled = false
@@ -610,7 +660,11 @@ class MainActivity : AppCompatActivity() {
                 super.onPageFinished(view, url)
                 if (!webInited && !isDestroyed) {
                     webInited = true
-                    view?.evaluateJavascript("Parroot.init({fontSize:${prefs.fontSize}})", null)
+                    val paletteJson = prefs.currentPalette().toJson().toString()
+                    view?.evaluateJavascript(
+                        "Parroot.init({fontSize:${prefs.fontSize}, palette:$paletteJson})",
+                        null
+                    )
                 }
             }
         }
@@ -799,17 +853,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateSelectionRect(left: Int, top: Int, right: Int, bottom: Int) {
         if (right > left && bottom > top) {
+            // app.js already expands only the side where the anchor-row handle
+            // sits, so convert CSS px to view px without adding more padding.
             val density = resources.displayMetrics.density
-            // The floating bar is placed below or above the content rect by the
-            // framework. Add handle clearance on both sides (the handles are
-            // 30 CSS px tall) so whichever side it picks, the orange knobs stay
-            // uncovered and can still be dragged.
-            val clearance = dp(SELECTION_BAR_CLEARANCE_DP)
             selectionRect.set(
                 (left * density).roundToInt(),
-                (top * density).roundToInt() - clearance,
+                (top * density).roundToInt(),
                 (right * density).roundToInt(),
-                (bottom * density).roundToInt() + clearance
+                (bottom * density).roundToInt()
             )
         } else {
             selectionRect.setEmpty()
@@ -841,7 +892,7 @@ class MainActivity : AppCompatActivity() {
             }
             MENU_SESSION -> {
                 finishSelectionActionMode()
-                showSessions()
+                openDrawer()
                 true
             }
             MENU_MORE -> {
@@ -967,6 +1018,8 @@ class MainActivity : AppCompatActivity() {
         lastCols = cols
         lastRows = rows
         webReady = true
+        applyPaletteToWeb()
+        applyTerminalFont()
         appendLog("[TERM] xterm ready (${cols}x${rows})")
         if (!preinstallManager.isInstalled() ||
             screenTerminal.visibility != View.VISIBLE
@@ -1083,14 +1136,21 @@ class MainActivity : AppCompatActivity() {
     private fun onTermInput(data: String) {
         if (data.isEmpty()) return
         if (selectionActionMode != null) finishSelectionActionMode()
+        var input = data
+        if (shiftLatch) {
+            if (input.length == 1 && input[0] in 'a'..'z') {
+                input = input[0].uppercaseChar().toString()
+            }
+        }
         if (!ctrlLatch && !altLatch) {
-            TerminalSession.writeActiveString(data)
+            if (shiftLatch) clearLatches()
+            TerminalSession.writeActiveString(input)
             return
         }
         val sb = StringBuilder()
         if (altLatch) sb.append('\u001b')
-        if (ctrlLatch && data.length == 1) {
-            val ch = data[0].lowercaseChar()
+        if (ctrlLatch && input.length == 1) {
+            val ch = input[0].lowercaseChar()
             sb.append(
                 when {
                     ch in 'a'..'z' -> (ch.code - 'a'.code + 1).toChar()
@@ -1101,21 +1161,41 @@ class MainActivity : AppCompatActivity() {
                     ch == '^' -> '\u001e'
                     ch == '_' -> '\u001f'
                     ch == '?' -> '\u007f'
-                    else -> data[0]
+                    else -> input[0]
                 }
             )
         } else {
-            sb.append(data)
+            sb.append(input)
         }
         clearLatches()
         TerminalSession.writeActiveString(sb.toString())
+    }
+
+    private fun isHardwareKeyboardConnected(): Boolean {
+        val config = resources.configuration
+        return config.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO &&
+            config.keyboard != Configuration.KEYBOARD_NOKEYS
     }
 
     private fun showKeyboard() {
         terminalView.requestFocus()
         terminalView.evaluateJavascript("Parroot.focus()", null)
         val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        if (prefs.hideSoftKeyboardWithHardware && isHardwareKeyboardConnected()) {
+            // Focusing the WebView can make Android raise the IME by itself;
+            // dismiss it so only the physical keyboard types.
+            imm.hideSoftInputFromWindow(terminalView.windowToken, 0)
+            return
+        }
         imm.showSoftInput(terminalView, InputMethodManager.SHOW_IMPLICIT)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (prefs.hideSoftKeyboardWithHardware && isHardwareKeyboardConnected()) {
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+            imm.hideSoftInputFromWindow(terminalView.windowToken, 0)
+        }
     }
 
     private fun jsWrite(text: String) {
@@ -1126,41 +1206,76 @@ class MainActivity : AppCompatActivity() {
 
     // ---------------------------------------------------------- extra keys
 
-    private fun setupExtraKeys() {
-        // Two stacked rows at the bottom, right above the soft keyboard.
-        val topSpecs = listOf(
-            ExtraKey("ESC", data = "\u001b"),
-            ExtraKey("CTRL", toggle = TOGGLE_CTRL),
-            ExtraKey("ALT", toggle = TOGGLE_ALT),
-            ExtraKey("TAB", data = "\t"),
-            ExtraKey("~", data = "~"),
-            ExtraKey("|", data = "|")
-        )
-        val bottomSpecs = listOf(
-            ExtraKey("←", data = "\u001b[D"),
-            ExtraKey("↑", data = "\u001b[A"),
-            ExtraKey("↓", data = "\u001b[B"),
-            ExtraKey("→", data = "\u001b[C"),
-            ExtraKey("-", data = "-"),
-            ExtraKey("/", data = "/")
-        )
-        extraKeysTopRow.removeAllViews()
-        extraKeysRow.removeAllViews()
-        for (spec in topSpecs) extraKeysTopRow.addView(makeKeyView(spec))
-        for (spec in bottomSpecs) extraKeysRow.addView(makeKeyView(spec))
+    private fun extraKeySlots(): List<String> {
+        val out = ArrayList<String>(EXTRA_KEY_COUNT)
+        val raw = prefs.extraKeysLayout.split(",")
+        for (id in raw) {
+            if (out.size >= EXTRA_KEY_COUNT) break
+            if (extraKey(id.trim()) != null) out.add(id.trim())
+        }
+        while (out.size < EXTRA_KEY_COUNT) out.add(AppPrefs.EXTRA_KEY_EMPTY)
+        return out
     }
 
-    private fun makeKeyView(spec: ExtraKey): Button {
-        val btn = Button(this).apply {
+    private fun extraKey(id: String): ExtraKey? = when (id) {
+        AppPrefs.EXTRA_KEY_ESC -> ExtraKey("ESC", data = "\u001b")
+        AppPrefs.EXTRA_KEY_CTRL -> ExtraKey("CTRL", toggle = TOGGLE_CTRL)
+        AppPrefs.EXTRA_KEY_ALT -> ExtraKey("ALT", toggle = TOGGLE_ALT)
+        AppPrefs.EXTRA_KEY_SHIFT -> ExtraKey("Shift", toggle = TOGGLE_SHIFT)
+        AppPrefs.EXTRA_KEY_TAB -> ExtraKey("TAB", data = "\t")
+        AppPrefs.EXTRA_KEY_ENTER -> ExtraKey("Enter", data = "\r")
+        AppPrefs.EXTRA_KEY_LEFT -> ExtraKey("←", data = "\u001b[D")
+        AppPrefs.EXTRA_KEY_UP -> ExtraKey("↑", data = "\u001b[A")
+        AppPrefs.EXTRA_KEY_DOWN -> ExtraKey("↓", data = "\u001b[B")
+        AppPrefs.EXTRA_KEY_RIGHT -> ExtraKey("→", data = "\u001b[C")
+        AppPrefs.EXTRA_KEY_MINUS -> ExtraKey("-", data = "-")
+        AppPrefs.EXTRA_KEY_SLASH -> ExtraKey("/", data = "/")
+        AppPrefs.EXTRA_KEY_TILDE -> ExtraKey("~", data = "~")
+        AppPrefs.EXTRA_KEY_PIPE -> ExtraKey("|", data = "|")
+        AppPrefs.EXTRA_KEY_BACKTICK -> ExtraKey("`", data = "`")
+        AppPrefs.EXTRA_KEY_BACKSPACE -> ExtraKey("Backspace", data = "\u007f")
+        AppPrefs.EXTRA_KEY_DELETE -> ExtraKey("Delete", data = "\u001b[3~")
+        AppPrefs.EXTRA_KEY_HOME -> ExtraKey("Home", data = "\u001b[H")
+        AppPrefs.EXTRA_KEY_END -> ExtraKey("End", data = "\u001b[F")
+        AppPrefs.EXTRA_KEY_PGUP -> ExtraKey("Page Up", data = "\u001b[5~")
+        AppPrefs.EXTRA_KEY_PGDN -> ExtraKey("Page Down", data = "\u001b[6~")
+        AppPrefs.EXTRA_KEY_CTRL_C -> ExtraKey("Ctrl+C", data = "\u0003")
+        AppPrefs.EXTRA_KEY_CTRL_D -> ExtraKey("Ctrl+D", data = "\u0004")
+        AppPrefs.EXTRA_KEY_CTRL_L -> ExtraKey("Ctrl+L", data = "\u000c")
+        AppPrefs.EXTRA_KEY_CTRL_Z -> ExtraKey("Ctrl+Z", data = "\u001a")
+        AppPrefs.EXTRA_KEY_EMPTY -> ExtraKey("", data = null)
+        else -> null
+    }
+
+    private fun setupExtraKeys() {
+        val p = prefs.currentPalette()
+        ctrlKeyView = null
+        altKeyView = null
+        shiftKeyView = null
+        extraKeysTopRow.removeAllViews()
+        extraKeysRow.removeAllViews()
+        val slots = extraKeySlots()
+        for (i in 0 until EXTRA_KEY_COUNT) {
+            val spec = extraKey(slots[i]) ?: ExtraKey("", data = null)
+            val view = makeKeyView(spec, p)
+            if (i < 6) extraKeysTopRow.addView(view) else extraKeysRow.addView(view)
+        }
+    }
+
+    private fun makeKeyView(spec: ExtraKey, p: ParrootPalette): TextView {
+        // AppCompatTextView (not a plain Button) carries the pre-Android 8
+        // auto-size implementation, so long labels such as "Page Down" shrink
+        // to fit a sixth of the row on every supported device.
+        val btn = AppCompatTextView(this).apply {
             text = spec.label
             textSize = 13f
             setAllCaps(false)
-            // Pressed, selected (CTRL/ALT latched) and focused keys turn accent
-            // instead of drawing a border or a box around the key.
-            setTextColor(ContextCompat.getColorStateList(this@MainActivity, R.color.key_text)!!)
+            // Pressed, selected (latched) and focused keys turn accent instead
+            // of drawing a border or a box around the key.
+            setTextColor(keyTextColors(p))
             gravity = Gravity.CENTER
             typeface = Typeface.MONOSPACE
-            background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_key)
+            background = keyBackgroundDrawable(p)
             setPadding(dp(2), 0, dp(2), 0)
             // Equal share of the row: no margins, no separators, no minWidth.
             minWidth = 0
@@ -1169,10 +1284,14 @@ class MainActivity : AppCompatActivity() {
             stateListAnimator = null
             isClickable = true
             isFocusable = true
+            maxLines = 1
             layoutParams = LinearLayout.LayoutParams(
                 0,
                 dp(44),
                 1f
+            )
+            TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
+                this, 8, 13, 1, TypedValue.COMPLEX_UNIT_SP
             )
             setOnClickListener { view ->
                 if (selectionActionMode != null) finishSelectionActionMode()
@@ -1185,9 +1304,14 @@ class MainActivity : AppCompatActivity() {
                         altLatch = !altLatch
                         view.isSelected = altLatch
                     }
+                    TOGGLE_SHIFT -> {
+                        shiftLatch = !shiftLatch
+                        view.isSelected = shiftLatch
+                    }
                     else -> {
+                        val data = spec.data ?: return@setOnClickListener
                         clearLatches()
-                        TerminalSession.writeActiveString(spec.data ?: "")
+                        TerminalSession.writeActiveString(data)
                     }
                 }
             }
@@ -1195,6 +1319,7 @@ class MainActivity : AppCompatActivity() {
         when (spec.toggle) {
             TOGGLE_CTRL -> ctrlKeyView = btn
             TOGGLE_ALT -> altKeyView = btn
+            TOGGLE_SHIFT -> shiftKeyView = btn
         }
         return btn
     }
@@ -1202,8 +1327,10 @@ class MainActivity : AppCompatActivity() {
     private fun clearLatches() {
         ctrlLatch = false
         altLatch = false
+        shiftLatch = false
         ctrlKeyView?.isSelected = false
         altKeyView?.isSelected = false
+        shiftKeyView?.isSelected = false
     }
 
     private class ExtraKey(
@@ -1212,10 +1339,13 @@ class MainActivity : AppCompatActivity() {
         val toggle: String? = null
     )
 
+    private data class FontOption(val id: String, val name: String, val url: String?)
+
     // ----------------------------------------------------------- prefs / UI
 
     private fun applyPrefsToUi() {
         val keysVisibility = if (prefs.showExtraKeys) View.VISIBLE else View.GONE
+        extraKeysDivider.visibility = keysVisibility
         extraKeysTopRow.visibility = keysVisibility
         extraKeysRow.visibility = keysVisibility
         if (webReady) {
@@ -1231,6 +1361,155 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // ---------------------------------------------------- palette / theming
+
+    private fun df(value: Float): Float = value * resources.displayMetrics.density
+
+    private fun roundedDrawable(
+        color: Int,
+        radiusDp: Float,
+        topOnly: Boolean = false,
+        rightOnly: Boolean = false
+    ): GradientDrawable {
+        val g = GradientDrawable()
+        g.shape = GradientDrawable.RECTANGLE
+        g.setColor(color)
+        val r = df(radiusDp)
+        g.cornerRadii = when {
+            topOnly -> floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+            rightOnly -> floatArrayOf(0f, 0f, r, r, r, r, 0f, 0f)
+            else -> floatArrayOf(r, r, r, r, r, r, r, r)
+        }
+        return g
+    }
+
+    private fun circleDrawable(fill: Int, stroke: Int, strokeDp: Int = 2): GradientDrawable {
+        val g = GradientDrawable()
+        g.shape = GradientDrawable.OVAL
+        g.setColor(fill)
+        g.setStroke(dp(strokeDp), stroke)
+        return g
+    }
+
+    private fun keyBackgroundDrawable(p: ParrootPalette): Drawable {
+        val pressed = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(p.surfaceAlt)
+        }
+        val normal = ColorDrawable(Color.TRANSPARENT)
+        return StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_pressed), pressed)
+            addState(intArrayOf(), normal)
+        }
+    }
+
+    private fun keyTextColors(p: ParrootPalette): ColorStateList = ColorStateList(
+        arrayOf(
+            intArrayOf(android.R.attr.state_pressed),
+            intArrayOf(android.R.attr.state_selected),
+            intArrayOf(android.R.attr.state_focused),
+            intArrayOf()
+        ),
+        intArrayOf(p.accent, p.accent, p.accent, p.textBody)
+    )
+
+    private fun accentButtonBackground(p: ParrootPalette): Drawable {
+        val shape = roundedDrawable(p.accent, 10f)
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            RippleDrawable(ColorStateList.valueOf(Color.argb(51, 255, 255, 255)), shape, null)
+        } else {
+            shape
+        }
+    }
+
+    private fun selectableBackground(): Drawable? {
+        val attr = TypedValue()
+        if (!theme.resolveAttribute(android.R.attr.selectableItemBackground, attr, true)) return null
+        if (attr.resourceId == 0) return null
+        return ContextCompat.getDrawable(this, attr.resourceId)
+            ?.constantState?.newDrawable()?.mutate()
+    }
+
+    private fun applyPaletteToView(v: View, p: ParrootPalette) {
+        if (v is WebView) return
+        when (v.tag as? String) {
+            "bg" -> v.setBackgroundColor(p.bg)
+            "bg_bar", "surface" -> v.setBackgroundColor(p.surface)
+            "surface_alt" -> v.setBackgroundColor(p.surfaceAlt)
+            "line" -> v.setBackgroundColor(p.line)
+            "sheet" -> v.background = roundedDrawable(p.surface, 22f, topOnly = true)
+            "sheet_left" -> v.background = roundedDrawable(p.surface, 18f, rightOnly = true)
+            "btn_primary" -> {
+                v.background = accentButtonBackground(p)
+                (v as? TextView)?.setTextColor(p.bg)
+            }
+            "key" -> {
+                v.background = keyBackgroundDrawable(p)
+                (v as? TextView)?.setTextColor(keyTextColors(p))
+            }
+            "handle" -> v.background = roundedDrawable(p.line, 2f)
+            "tint_accent" -> if (v is ProgressBar) {
+                v.progressTintList = ColorStateList.valueOf(p.accent)
+                v.indeterminateTintList = ColorStateList.valueOf(p.accent)
+                v.progressBackgroundTintList = ColorStateList.valueOf(p.surfaceAlt)
+            }
+            "icon_check" -> if (v is ImageView) v.setColorFilter(p.accent)
+            "text_primary" -> (v as? TextView)?.setTextColor(p.textPrimary)
+            "text_body" -> (v as? TextView)?.setTextColor(p.textBody)
+            "text_secondary" -> (v as? TextView)?.setTextColor(p.textSecondary)
+            "accent" -> (v as? TextView)?.setTextColor(p.accent)
+            "danger" -> (v as? TextView)?.setTextColor(p.danger)
+            "warning" -> (v as? TextView)?.setTextColor(p.warning)
+        }
+        if (v is ViewGroup) {
+            for (i in 0 until v.childCount) applyPaletteToView(v.getChildAt(i), p)
+        }
+    }
+
+    private fun applyPaletteTheme() {
+        val p = prefs.currentPalette()
+        applyPaletteToView(window.decorView, p)
+        window.statusBarColor = p.bg
+        window.navigationBarColor = p.bg
+        terminalView.setBackgroundColor(p.bg)
+    }
+
+    private fun applyPaletteToWeb() {
+        if (!webReady || isDestroyed) return
+        val json = prefs.currentPalette().toJson().toString()
+        terminalView.evaluateJavascript("Parroot.setPalette($json)", null)
+    }
+
+    private fun onPaletteChanged() {
+        applyPaletteTheme()
+        setupExtraKeys()
+        applyPaletteToWeb()
+        applyPrefsToUi()
+        if (settingsOpen) renderSettings()
+    }
+
+    private fun themeDialog(dialog: AlertDialog) {
+        val p = prefs.currentPalette()
+        val w = dialog.window ?: return
+        w.setBackgroundDrawable(roundedDrawable(p.surface, 16f))
+        val root = w.decorView ?: return
+        fun walk(v: View) {
+            when (v) {
+                is EditText -> {
+                    v.setTextColor(p.textBody)
+                    v.setHintTextColor(p.textSecondary)
+                    v.backgroundTintList = ColorStateList.valueOf(p.accent)
+                }
+                is Button -> v.setTextColor(p.accent)
+                is TextView -> v.setTextColor(p.textBody)
+            }
+            if (v is ViewGroup) {
+                for (i in 0 until v.childCount) walk(v.getChildAt(i))
+            }
+        }
+        walk(root)
+    }
+
     // --------------------------------------------------------------- sheets
 
     private fun showBottomSheet(layoutRes: Int, setup: (Dialog, View) -> Unit) {
@@ -1238,6 +1517,7 @@ class MainActivity : AppCompatActivity() {
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         val view = layoutInflater.inflate(layoutRes, null)
         dialog.setContentView(view)
+        applyPaletteToView(view, prefs.currentPalette())
         dialog.show()
 
         dialog.window?.let { w ->
@@ -1263,121 +1543,828 @@ class MainActivity : AppCompatActivity() {
 
     private fun showMenu() {
         showBottomSheet(R.layout.view_sheet_menu) { dialog, view ->
-            val swKeep = view.findViewById<SwitchCompat>(R.id.swKeepScreenOn)
-            val swExtra = view.findViewById<SwitchCompat>(R.id.swExtraKeys)
-            val tvFont = view.findViewById<TextView>(R.id.tvFontSize)
+            val checkExtra = view.findViewById<ImageView>(R.id.checkExtraKeys)
+            val checkWakelock = view.findViewById<ImageView>(R.id.checkWakelock)
+            val checkKeep = view.findViewById<ImageView>(R.id.checkKeepScreenOn)
 
-            swKeep.isChecked = prefs.keepScreenOn
-            swExtra.isChecked = prefs.showExtraKeys
-            tvFont.text = prefs.fontSize.toString()
-
-            swKeep.setOnCheckedChangeListener { _, checked ->
-                prefs.keepScreenOn = checked
-                applyWindowFlags()
+            fun refreshChecks() {
+                checkExtra.visibility = if (prefs.showExtraKeys) View.VISIBLE else View.INVISIBLE
+                checkWakelock.visibility =
+                    if (ParrootService.wakelockHeld) View.VISIBLE else View.INVISIBLE
+                checkKeep.visibility = if (prefs.keepScreenOn) View.VISIBLE else View.INVISIBLE
             }
-            swExtra.setOnCheckedChangeListener { _, checked ->
-                prefs.showExtraKeys = checked
+            refreshChecks()
+
+            view.findViewById<View>(R.id.rowExtraKeys).setOnClickListener {
+                prefs.showExtraKeys = !prefs.showExtraKeys
                 applyPrefsToUi()
+                refreshChecks()
             }
-            view.findViewById<View>(R.id.btnFontDown).setOnClickListener {
-                changeFontSize(-1, tvFont)
-            }
-            view.findViewById<View>(R.id.btnFontUp).setOnClickListener {
-                changeFontSize(1, tvFont)
-            }
-            view.findViewById<View>(R.id.rowPaste).setOnClickListener {
+            view.findViewById<View>(R.id.rowStyle).setOnClickListener {
                 dialog.dismiss()
-                pasteFromClipboard()
+                openSettings()
             }
-            view.findViewById<View>(R.id.rowClear).setOnClickListener {
-                terminalView.evaluateJavascript("Parroot.clear()", null)
-                dialog.dismiss()
+            view.findViewById<View>(R.id.rowWakelock).setOnClickListener {
+                val next = !ParrootService.wakelockHeld
+                if (ParrootService.setWakelock(this@MainActivity, next)) {
+                    ParrootService.wakelockHeld = next
+                }
+                refreshChecks()
             }
-            view.findViewById<View>(R.id.rowRestart).setOnClickListener {
-                dialog.dismiss()
-                restartSession()
-            }
-            view.findViewById<View>(R.id.rowDiagnostics).setOnClickListener {
-                dialog.dismiss()
-                showDiagnostics()
-            }
-            view.findViewById<View>(R.id.rowReinstall).setOnClickListener {
-                dialog.dismiss()
-                confirmReinstall()
-            }
-            view.findViewById<View>(R.id.rowAbout).setOnClickListener {
-                dialog.dismiss()
-                showAbout()
+            view.findViewById<View>(R.id.rowKeepScreenOn).setOnClickListener {
+                prefs.keepScreenOn = !prefs.keepScreenOn
+                applyWindowFlags()
+                refreshChecks()
             }
         }
     }
 
-    private fun showSessions() {
-        showBottomSheet(R.layout.view_sheet_sessions) { dialog, view ->
-            val summary = view.findViewById<TextView>(R.id.tvSessionSummary)
-            val list = view.findViewById<LinearLayout>(R.id.sessionsList)
-            list.removeAllViews()
-            val sessions = TerminalSession.listInfos()
-            val activeNumber = TerminalSession.activeNumber()
-            summary.text = when (sessions.size) {
-                0 -> "No running session."
-                1 -> "1 session running"
-                else -> "${sessions.size} sessions running"
+    // ------------------------------------------------------- session drawer
+
+    private fun setupDrawer() {
+        drawerScrim.setOnClickListener { closeDrawer() }
+        btnAddSession.setOnClickListener {
+            closeDrawer()
+            newSession()
+        }
+        drawerPanel.setOnClickListener { }
+    }
+
+    private fun openDrawer() {
+        if (drawerOpen) {
+            refreshSessionDrawer()
+            return
+        }
+        drawerOpen = true
+        refreshSessionDrawer()
+        val panelWidth = (resources.displayMetrics.widthPixels * 0.75f).toInt()
+        val lp = drawerPanel.layoutParams
+        lp.width = panelWidth
+        drawerPanel.layoutParams = lp
+        drawerPanel.translationX = -panelWidth.toFloat()
+        drawerScrim.alpha = 0f
+        sessionDrawer.visibility = View.VISIBLE
+        drawerPanel.animate()
+            .translationX(0f)
+            .setDuration(220)
+            .setInterpolator(DecelerateInterpolator())
+            .start()
+        drawerScrim.animate().alpha(1f).setDuration(220).start()
+    }
+
+    private fun closeDrawer() {
+        if (!drawerOpen) {
+            sessionDrawer.visibility = View.GONE
+            return
+        }
+        drawerOpen = false
+        val panelWidth = drawerPanel.width.coerceAtLeast(1)
+        drawerPanel.animate()
+            .translationX(-panelWidth.toFloat())
+            .setDuration(190)
+            .setInterpolator(AccelerateInterpolator())
+            .withEndAction {
+                if (!drawerOpen) sessionDrawer.visibility = View.GONE
             }
-            val timeFormat = DateFormat.getTimeFormat(this)
-            val rippleAttr = TypedValue()
-            theme.resolveAttribute(android.R.attr.selectableItemBackground, rippleAttr, true)
-            val rowBackground = if (rippleAttr.resourceId != 0) {
-                ContextCompat.getDrawable(this, rippleAttr.resourceId)
-            } else {
-                null
-            }
-            for (info in sessions) {
-                val isActive = info.number == activeNumber
-                val started = timeFormat.format(Date(info.startedAt))
-                val row = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setPadding(dp(20), dp(8), dp(20), dp(10))
-                    isClickable = true
-                    isFocusable = true
-                    background = rowBackground?.constantState?.newDrawable()?.mutate()
-                    setOnClickListener {
-                        dialog.dismiss()
-                        if (!isActive) switchToSession(info.number)
-                    }
+            .start()
+        drawerScrim.animate().alpha(0f).setDuration(190).start()
+    }
+
+    private fun refreshSessionDrawer() {
+        val p = prefs.currentPalette()
+        drawerSessionList.removeAllViews()
+        val infos = TerminalSession.listInfos()
+        val activeNumber = TerminalSession.activeNumber()
+        for (info in infos) {
+            val isActive = info.number == activeNumber
+            val row = TextView(this).apply {
+                text = info.name
+                textSize = 15f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(dp(22), dp(15), dp(22), dp(15))
+                setTextColor(if (isActive) p.accent else p.textBody)
+                isClickable = true
+                isFocusable = true
+                background = selectableBackground()
+                setOnClickListener {
+                    closeDrawer()
+                    if (!isActive) switchToSession(info.number)
                 }
-                row.addView(TextView(this).apply {
-                    text = if (isActive) "session ${info.number}  ·  active" else "session ${info.number}"
-                    setTextColor(
-                        ContextCompat.getColor(
-                            this@MainActivity,
-                            if (isActive) R.color.accent else R.color.text_body
-                        )
-                    )
-                    textSize = 15f
-                })
-                row.addView(TextView(this).apply {
-                    text = "bash · ${info.cols}x${info.rows} · started $started"
-                    setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_secondary))
-                    textSize = 12f
-                    setPadding(0, dp(2), 0, 0)
-                })
-                row.addView(TextView(this).apply {
-                    text = info.rootfsPath
-                    setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_secondary))
-                    textSize = 11f
-                    setPadding(0, dp(2), 0, 0)
-                })
-                list.addView(row)
+                setOnLongClickListener {
+                    showSessionActions(info)
+                    true
+                }
             }
-            view.findViewById<View>(R.id.btnNewSession).setOnClickListener {
-                dialog.dismiss()
-                newSession()
+            drawerSessionList.addView(row)
+        }
+    }
+
+    private fun showSessionActions(info: TerminalSession.SessionInfo) {
+        val session = TerminalSession.findSession(info.number)
+        if (session == null) {
+            refreshSessionDrawer()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle(info.name)
+            .setItems(arrayOf("Rename", "Delete")) { _, which ->
+                if (which == 0) showRenameSessionDialog(session)
+                else confirmDeleteSession(session)
             }
-            view.findViewById<View>(R.id.rowCloseSessions).setOnClickListener {
-                dialog.dismiss()
+            .show()
+            .also { themeDialog(it) }
+    }
+
+    private fun showRenameSessionDialog(session: TerminalSession) {
+        val p = prefs.currentPalette()
+        val input = EditText(this).apply {
+            setText(session.name)
+            setSelection(text?.length ?: 0)
+            inputType = InputType.TYPE_CLASS_TEXT
+            isSingleLine = true
+            setTextColor(p.textBody)
+            setHintTextColor(p.textSecondary)
+            backgroundTintList = ColorStateList.valueOf(p.accent)
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(8), dp(24), 0)
+            addView(input)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Rename session")
+            .setView(box)
+            .setPositiveButton("Rename") { _, _ ->
+                session.rename(input.text?.toString() ?: "")
+                refreshSessionDrawer()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+            .also { themeDialog(it) }
+    }
+
+    private fun confirmDeleteSession(session: TerminalSession) {
+        AlertDialog.Builder(this)
+            .setTitle("Delete session")
+            .setMessage("Stop and remove \"${session.name}\"? Its running processes will be closed.")
+            .setPositiveButton("Delete") { _, _ -> deleteSession(session) }
+            .setNegativeButton("Cancel", null)
+            .show()
+            .also { themeDialog(it) }
+    }
+
+    private fun deleteSession(session: TerminalSession) {
+        val wasActive = TerminalSession.deleteSession(session, sessionListener)
+        if (TerminalSession.listInfos().isEmpty()) {
+            sessionServiceStarted = false
+            finishSelectionActionMode()
+            clearLatches()
+            resetTerminalThen {
+                if (!isDestroyed) {
+                    startSessionService()
+                    startSession(lastCols, lastRows)
+                }
+            }
+        } else if (wasActive) {
+            finishSelectionActionMode()
+            clearLatches()
+            resetTerminalThen {
+                if (!isDestroyed) attachActiveSession()
             }
         }
+        refreshSessionDrawer()
+    }
+
+    // ------------------------------------------------------------- settings
+
+    private fun setupSettings() {
+        findViewById<View>(R.id.btnSettingsBack).setOnClickListener { closeSettings() }
+    }
+
+    private fun openSettings() {
+        closeDrawer()
+        finishSelectionActionMode()
+        settingsOpen = true
+        renderSettings()
+        screenSettings.animate().cancel()
+        screenSettings.visibility = View.VISIBLE
+        screenSettings.alpha = 0f
+        screenSettings.translationX = dp(22).toFloat()
+        screenSettings.animate()
+            .alpha(1f)
+            .translationX(0f)
+            .setDuration(180)
+            .setInterpolator(DecelerateInterpolator())
+            .start()
+    }
+
+    private fun closeSettings() {
+        if (!settingsOpen) {
+            screenSettings.visibility = View.GONE
+            return
+        }
+        settingsOpen = false
+        screenSettings.animate().cancel()
+        screenSettings.animate()
+            .alpha(0f)
+            .translationX(dp(22).toFloat())
+            .setDuration(150)
+            .setInterpolator(AccelerateInterpolator())
+            .withEndAction {
+                if (!settingsOpen) {
+                    screenSettings.visibility = View.GONE
+                    screenSettings.alpha = 1f
+                    screenSettings.translationX = 0f
+                }
+            }
+            .start()
+    }
+
+    private fun settingsSection(title: String, p: ParrootPalette): TextView =
+        TextView(this).apply {
+            text = title
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(p.accent)
+            setPadding(0, dp(20), 0, dp(4))
+        }
+
+    private fun settingsSubtitle(text: String, p: ParrootPalette): TextView =
+        TextView(this).apply {
+            this.text = text
+            textSize = 13f
+            setTextColor(p.textSecondary)
+            setPadding(0, dp(12), 0, dp(2))
+        }
+
+    private fun settingsNote(text: String, p: ParrootPalette): TextView =
+        TextView(this).apply {
+            this.text = text
+            textSize = 11f
+            setTextColor(p.textSecondary)
+            setPadding(0, dp(2), 0, dp(6))
+        }
+
+    private fun checkIcon(visible: Boolean, p: ParrootPalette): ImageView =
+        ImageView(this).apply {
+            setImageResource(R.drawable.ic_check)
+            setColorFilter(p.accent)
+            visibility = if (visible) View.VISIBLE else View.INVISIBLE
+            layoutParams = LinearLayout.LayoutParams(dp(22), dp(22))
+        }
+
+    private fun settingsRow(
+        label: String,
+        p: ParrootPalette,
+        checked: Boolean? = null,
+        chevron: Boolean = false,
+        onClick: () -> Unit
+    ): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(52)
+            setPadding(0, dp(4), 0, dp(4))
+            background = selectableBackground()
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onClick() }
+        }
+        row.addView(TextView(this).apply {
+            text = label
+            textSize = 15f
+            setTextColor(p.textBody)
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        if (checked != null) row.addView(checkIcon(checked, p))
+        if (chevron) {
+            row.addView(TextView(this).apply {
+                text = "›"
+                textSize = 20f
+                setTextColor(p.textSecondary)
+            })
+        }
+        return row
+    }
+
+    private fun paletteRow(
+        palette: ParrootPalette,
+        current: ParrootPalette,
+        selected: Boolean,
+        title: String,
+        onClick: () -> Unit
+    ): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(52)
+            setPadding(0, dp(5), 0, dp(5))
+            background = selectableBackground()
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onClick() }
+        }
+        row.addView(View(this).apply {
+            background = circleDrawable(palette.bg, palette.accent)
+        }, LinearLayout.LayoutParams(dp(26), dp(26)).apply { marginEnd = dp(14) })
+        row.addView(TextView(this).apply {
+            text = title
+            textSize = 15f
+            setTextColor(if (selected) current.accent else current.textBody)
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        if (selected) row.addView(checkIcon(true, current))
+        return row
+    }
+
+    private fun makeSmallKeyButton(label: String, p: ParrootPalette, onClick: () -> Unit): Button =
+        Button(this).apply {
+            text = label
+            textSize = 15f
+            setAllCaps(false)
+            setTextColor(keyTextColors(p))
+            background = keyBackgroundDrawable(p)
+            gravity = Gravity.CENTER
+            typeface = Typeface.MONOSPACE
+            minWidth = dp(44)
+            minHeight = dp(44)
+            setPadding(0, 0, 0, 0)
+            includeFontPadding = false
+            stateListAnimator = null
+            setOnClickListener { onClick() }
+        }
+
+    private fun renderSettings() {
+        val p = prefs.currentPalette()
+        val scrollPos = settingsScroll.scrollY
+        settingsContent.removeAllViews()
+
+        settingsContent.addView(settingsSection("Appearance", p))
+
+        val fontSizeValue = TextView(this).apply {
+            text = prefs.fontSize.toString()
+            textSize = 15f
+            typeface = Typeface.MONOSPACE
+            gravity = Gravity.CENTER
+            setTextColor(p.accent)
+        }
+        val fontSizeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(52)
+        }
+        fontSizeRow.addView(TextView(this).apply {
+            text = "Font size"
+            textSize = 15f
+            setTextColor(p.textBody)
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        fontSizeRow.addView(makeSmallKeyButton("A−", p) { changeFontSize(-1, fontSizeValue) })
+        fontSizeRow.addView(fontSizeValue, LinearLayout.LayoutParams(dp(46), LinearLayout.LayoutParams.WRAP_CONTENT))
+        fontSizeRow.addView(makeSmallKeyButton("A+", p) { changeFontSize(1, fontSizeValue) })
+        settingsContent.addView(fontSizeRow)
+
+        settingsContent.addView(settingsSubtitle("Color theme", p))
+        for (preset in ParrootPalette.PRESETS) {
+            settingsContent.addView(paletteRow(
+                preset, p, selected = prefs.themeId == preset.id, title = preset.name
+            ) { selectPalette(preset) })
+        }
+        val customPreview = customPalettePreview(p)
+        settingsContent.addView(paletteRow(
+            customPreview, p, selected = prefs.themeId == ParrootPalette.CUSTOM_ID, title = "Custom"
+        ) { showCustomColorsDialog() })
+
+        settingsContent.addView(settingsSubtitle("Terminal font", p))
+        for (opt in FONT_OPTIONS) {
+            val selected = prefs.terminalFont == opt.id
+            val title = if (opt.url == null) "${opt.name} (built in)" else opt.name
+            settingsContent.addView(settingsRow(title, p, checked = selected) {
+                if (!selected) selectFont(opt.id)
+            })
+        }
+        settingsContent.addView(settingsNote(
+            "Other fonts download when selected; the previous custom font file is removed.",
+            p
+        ))
+
+        settingsContent.addView(settingsSection("Keyboard", p))
+        settingsContent.addView(settingsRow(
+            "Extra keys", p, checked = prefs.showExtraKeys
+        ) {
+            prefs.showExtraKeys = !prefs.showExtraKeys
+            applyPrefsToUi()
+            renderSettings()
+        })
+        settingsContent.addView(settingsRow(
+            "Customize extra keys", p, chevron = true
+        ) { showExtraKeysEditor() })
+        settingsContent.addView(settingsRow(
+            "Hide soft keyboard with hardware keyboard", p,
+            checked = prefs.hideSoftKeyboardWithHardware
+        ) {
+            prefs.hideSoftKeyboardWithHardware = !prefs.hideSoftKeyboardWithHardware
+            renderSettings()
+            if (prefs.hideSoftKeyboardWithHardware && isHardwareKeyboardConnected()) {
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                imm.hideSoftInputFromWindow(terminalView.windowToken, 0)
+            }
+        })
+
+        settingsContent.addView(settingsSection("Terminal", p))
+        settingsContent.addView(settingsRow("Paste from clipboard", p) {
+            closeSettings()
+            pasteFromClipboard()
+        })
+        settingsContent.addView(settingsRow("Clear terminal", p) {
+            closeSettings()
+            terminalView.evaluateJavascript("Parroot.clear()", null)
+        })
+        settingsContent.addView(settingsRow("Restart session", p) {
+            closeSettings()
+            restartSession()
+        })
+        settingsContent.addView(settingsRow("Diagnostics log", p) {
+            closeSettings()
+            showDiagnostics()
+        })
+        settingsContent.addView(settingsRow("Reinstall rootfs", p) {
+            closeSettings()
+            confirmReinstall()
+        })
+        settingsContent.addView(settingsRow("About Parroot", p) {
+            closeSettings()
+            showAbout()
+        })
+
+        settingsScroll.post { settingsScroll.scrollTo(0, scrollPos) }
+    }
+
+    private fun selectPalette(palette: ParrootPalette) {
+        prefs.themeId = palette.id
+        onPaletteChanged()
+    }
+
+    private fun customPalettePreview(current: ParrootPalette): ParrootPalette {
+        val json = prefs.customPaletteJson ?: return current
+        return try {
+            ParrootPalette.fromJson(org.json.JSONObject(json)) ?: current
+        } catch (e: Exception) {
+            current
+        }
+    }
+
+    // --------------------------------------------------------- custom colors
+
+    private fun showCustomColorsDialog() {
+        val p = prefs.currentPalette()
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val scroll = ScrollView(this).apply {
+            addView(list)
+            isFillViewport = false
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+        }
+        box.addView(settingsNote(
+            "Pick a color to adjust it. Saving any change creates the Custom palette.",
+            p
+        ))
+        box.addView(scroll, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(360)
+        ))
+
+        fun rebuild() {
+            val cur = prefs.currentPalette()
+            list.removeAllViews()
+            for ((key, label) in ParrootPalette.COLOR_TOKENS) {
+                val color = cur.colorOf(key)
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    minimumHeight = dp(48)
+                    background = selectableBackground()
+                    isClickable = true
+                    isFocusable = true
+                    setPadding(dp(4), 0, dp(4), 0)
+                }
+                row.addView(TextView(this).apply {
+                    text = label
+                    textSize = 14f
+                    setTextColor(cur.textBody)
+                }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                row.addView(TextView(this).apply {
+                    text = ParrootPalette.hex(color).uppercase()
+                    textSize = 11f
+                    typeface = Typeface.MONOSPACE
+                    setTextColor(cur.textSecondary)
+                    setPadding(0, 0, dp(10), 0)
+                })
+                row.addView(View(this).apply {
+                    background = circleDrawable(color, cur.line)
+                }, LinearLayout.LayoutParams(dp(22), dp(22)))
+                row.setOnClickListener {
+                    showRgbPicker(key, label, color) { newColor ->
+                        val next = prefs.currentPalette().withColor(key, newColor)
+                        prefs.saveCustomPalette(next)
+                        onPaletteChanged()
+                        rebuild()
+                    }
+                }
+                list.addView(row)
+            }
+        }
+        rebuild()
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Custom colors")
+            .setView(box)
+            .setPositiveButton("Done", null)
+            .create()
+        dialog.setOnDismissListener {
+            if (settingsOpen) renderSettings()
+        }
+        dialog.show()
+        themeDialog(dialog)
+    }
+
+    private fun showRgbPicker(
+        key: String,
+        label: String,
+        initial: Int,
+        onSave: (Int) -> Unit
+    ) {
+        val p = prefs.currentPalette()
+        var r = Color.red(initial)
+        var g = Color.green(initial)
+        var b = Color.blue(initial)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(8), dp(22), 0)
+        }
+        val preview = View(this).apply { background = roundedDrawable(initial, 10f) }
+        box.addView(preview, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(52)
+        ))
+        val hex = TextView(this).apply {
+            text = ParrootPalette.hex(initial).uppercase()
+            textSize = 13f
+            typeface = Typeface.MONOSPACE
+            gravity = Gravity.CENTER
+            setTextColor(p.textSecondary)
+            setPadding(0, dp(8), 0, dp(4))
+        }
+        box.addView(hex, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+
+        fun refresh() {
+            val c = Color.rgb(r, g, b)
+            preview.background = roundedDrawable(c, 10f)
+            hex.text = ParrootPalette.hex(c).uppercase()
+        }
+
+        fun addSlider(name: String, value: Int, onChanged: (Int) -> Unit) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            row.addView(TextView(this).apply {
+                text = name
+                textSize = 13f
+                setTextColor(p.textSecondary)
+            }, LinearLayout.LayoutParams(dp(26), LinearLayout.LayoutParams.WRAP_CONTENT))
+            val seek = SeekBar(this).apply {
+                max = 255
+                progress = value
+                progressTintList = ColorStateList.valueOf(p.accent)
+                thumbTintList = ColorStateList.valueOf(p.accent)
+                progressBackgroundTintList = ColorStateList.valueOf(p.line)
+            }
+            seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (fromUser) {
+                        onChanged(progress)
+                        refresh()
+                    }
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            })
+            row.addView(seek, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            box.addView(row)
+        }
+
+        addSlider("R", r) { r = it }
+        addSlider("G", g) { g = it }
+        addSlider("B", b) { b = it }
+
+        AlertDialog.Builder(this)
+            .setTitle(label)
+            .setView(box)
+            .setPositiveButton("Save") { _, _ -> onSave(Color.rgb(r, g, b)) }
+            .setNegativeButton("Cancel", null)
+            .show()
+            .also { themeDialog(it) }
+    }
+
+    // ----------------------------------------------------------- extra keys editor
+
+    private fun showExtraKeysEditor() {
+        val p = prefs.currentPalette()
+        val slots = extraKeySlots().toMutableList()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(8), dp(18), dp(4))
+        }
+        box.addView(settingsNote(
+            "Tap a slot to change it. Named keys use capitalised labels like Enter and Shift.",
+            p
+        ))
+        val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(grid)
+
+        fun buildGrid() {
+            grid.removeAllViews()
+            for (rowIndex in 0 until 2) {
+                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                for (col in 0 until 6) {
+                    val index = rowIndex * 6 + col
+                    val id = slots[index]
+                    val def = extraKey(id) ?: ExtraKey("", data = null)
+                    val label = if (def.label.isEmpty()) "Empty" else def.label
+                    val btn = AppCompatTextView(this).apply {
+                        text = label
+                        textSize = 12f
+                        setAllCaps(false)
+                        setTextColor(keyTextColors(p))
+                        background = keyBackgroundDrawable(p)
+                        gravity = Gravity.CENTER
+                        typeface = Typeface.MONOSPACE
+                        minWidth = 0
+                        minHeight = 0
+                        setPadding(dp(2), 0, dp(2), 0)
+                        includeFontPadding = false
+                        stateListAnimator = null
+                        maxLines = 1
+                        TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
+                            this, 7, 12, 1, TypedValue.COMPLEX_UNIT_SP
+                        )
+                        setOnClickListener {
+                            chooseExtraKey(slots, index) { buildGrid() }
+                        }
+                    }
+                    row.addView(btn, LinearLayout.LayoutParams(0, dp(46), 1f).apply {
+                        setMargins(dp(2), dp(3), dp(2), dp(3))
+                    })
+                }
+                grid.addView(row)
+            }
+        }
+        buildGrid()
+
+        AlertDialog.Builder(this)
+            .setTitle("Extra keys")
+            .setView(box)
+            .setPositiveButton("Done") { _, _ ->
+                prefs.extraKeysLayout = slots.joinToString(",")
+                setupExtraKeys()
+                if (settingsOpen) renderSettings()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+            .also { themeDialog(it) }
+    }
+
+    private fun chooseExtraKey(
+        slots: MutableList<String>,
+        index: Int,
+        onChanged: () -> Unit
+    ) {
+        val ids = EXTRA_KEY_ORDER
+        val labels = ids.map { id ->
+            val def = extraKey(id)
+            if (def == null || def.label.isEmpty()) "Empty" else def.label
+        }.toTypedArray()
+        val current = ids.indexOf(slots[index]).coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle("Slot ${index + 1}")
+            .setSingleChoiceItems(labels, current) { dialog, which ->
+                slots[index] = ids[which]
+                dialog.dismiss()
+                onChanged()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+            .also { themeDialog(it) }
+    }
+
+    // ------------------------------------------------------------- fonts
+
+    private fun applyTerminalFont() {
+        if (!webReady || isDestroyed) return
+        val id = prefs.terminalFont
+        if (id == AppPrefs.FONT_JETBRAINS) {
+            terminalView.evaluateJavascript("Parroot.setFontFamily('JetBrains Mono')", null)
+            return
+        }
+        val file = File(File(filesDir, "fonts"), "terminal.ttf")
+        if (!file.isFile) {
+            terminalView.evaluateJavascript("Parroot.setFontFamily('JetBrains Mono')", null)
+            return
+        }
+        try {
+            val b64 = Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
+            terminalView.evaluateJavascript("Parroot.setCustomFont('$b64')", null)
+        } catch (e: Exception) {
+            terminalView.evaluateJavascript("Parroot.setFontFamily('JetBrains Mono')", null)
+        }
+    }
+
+    private fun selectFont(id: String) {
+        if (fontJob?.isActive == true) {
+            Toast.makeText(this, "Font change already in progress", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val opt = FONT_OPTIONS.firstOrNull { it.id == id } ?: return
+        val url = opt.url
+        if (url == null) {
+            prefs.terminalFont = id
+            val old = File(File(filesDir, "fonts"), "terminal.ttf")
+            if (old.exists()) old.delete()
+            applyTerminalFont()
+            if (settingsOpen) renderSettings()
+            return
+        }
+        fontJob = lifecycleScope.launch {
+            Toast.makeText(
+                this@MainActivity,
+                "Downloading ${opt.name}...",
+                Toast.LENGTH_SHORT
+            ).show()
+            val ok = withContext(Dispatchers.IO) { downloadFont(url) }
+            if (isDestroyed) return@launch
+            if (ok) {
+                prefs.terminalFont = id
+                applyTerminalFont()
+                if (settingsOpen) renderSettings()
+                Toast.makeText(
+                    this@MainActivity,
+                    "${opt.name} installed",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                Toast.makeText(
+                    this@MainActivity,
+                    "Could not download ${opt.name}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    private fun downloadFont(url: String): Boolean {
+        val dir = File(filesDir, "fonts")
+        if (!dir.exists() && !dir.mkdirs()) return false
+        val target = File(dir, "terminal.ttf")
+        val temp = File(dir, "terminal.tmp")
+        return try {
+            val conn = URL(url).openConnection() as HttpURLConnection
+            conn.connectTimeout = 15000
+            conn.readTimeout = 30000
+            conn.instanceFollowRedirects = true
+            conn.setRequestProperty("User-Agent", "Parroot")
+            try {
+                if (conn.responseCode !in 200..299) return false
+                val data = conn.inputStream.use { it.readBytes() }
+                if (data.size < 4096 || !looksLikeFont(data)) return false
+                temp.outputStream().use { it.write(data) }
+            } finally {
+                conn.disconnect()
+            }
+            // New font is complete on disk before the old one is removed.
+            if (target.exists()) target.delete()
+            if (!temp.renameTo(target)) {
+                target.outputStream().use { it.write(temp.readBytes()) }
+                temp.delete()
+            }
+            target.isFile && target.length() > 4096
+        } catch (e: Exception) {
+            temp.delete()
+            false
+        }
+    }
+
+    private fun looksLikeFont(data: ByteArray): Boolean {
+        if (data.size < 4) return false
+        val b0 = data[0].toInt() and 0xFF
+        val b1 = data[1].toInt() and 0xFF
+        val b2 = data[2].toInt() and 0xFF
+        val b3 = data[3].toInt() and 0xFF
+        if (b0 == 0 && b1 == 1 && b2 == 0 && b3 == 0) return true
+        if (b0 == 0x4F && b1 == 0x54 && b2 == 0x54 && b3 == 0x4F) return true
+        if (b0 == 0x74 && b1 == 0x72 && b2 == 0x75 && b3 == 0x65) return true
+        if (b0 == 0x74 && b1 == 0x74 && b2 == 0x63 && b3 == 0x66) return true
+        return false
     }
 
     private fun pasteFromClipboard() {
@@ -1415,6 +2402,7 @@ class MainActivity : AppCompatActivity() {
             }
             .setNegativeButton("Cancel", null)
             .show()
+            .also { themeDialog(it) }
     }
 
     private fun showAbout() {
@@ -1432,12 +2420,17 @@ class MainActivity : AppCompatActivity() {
             .setMessage(message)
             .setPositiveButton("Close", null)
             .show()
+            .also { themeDialog(it) }
     }
 
     private fun showDiagnostics() {
         val view = layoutInflater.inflate(R.layout.dialog_diagnostics, null)
+        val p = prefs.currentPalette()
         val tv = view.findViewById<TextView>(R.id.tvDiagnostics)
         val scroll = view.findViewById<ScrollView>(R.id.diagScroll)
+        view.setBackgroundColor(p.surface)
+        scroll.setBackgroundColor(p.surface)
+        tv.setTextColor(p.textBody)
         tv.text = logBuffer.toString()
 
         val dialog = AlertDialog.Builder(this)
@@ -1486,6 +2479,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         dialog.show()
+        themeDialog(dialog)
     }
 
     // ------------------------------------------------------------- plumbing
@@ -1498,6 +2492,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onBackPressed() {
+        if (settingsOpen) {
+            closeSettings()
+            return
+        }
+        if (drawerOpen) {
+            closeDrawer()
+            return
+        }
         if (selectionActionMode != null) {
             finishSelectionActionMode()
             return
@@ -1538,13 +2540,67 @@ class MainActivity : AppCompatActivity() {
 
         private const val TOGGLE_CTRL = "ctrl"
         private const val TOGGLE_ALT = "alt"
+        private const val TOGGLE_SHIFT = "shift"
+        private const val EXTRA_KEY_COUNT = 12
+
+        private val EXTRA_KEY_ORDER = listOf(
+            AppPrefs.EXTRA_KEY_ESC,
+            AppPrefs.EXTRA_KEY_CTRL,
+            AppPrefs.EXTRA_KEY_ALT,
+            AppPrefs.EXTRA_KEY_SHIFT,
+            AppPrefs.EXTRA_KEY_TAB,
+            AppPrefs.EXTRA_KEY_ENTER,
+            AppPrefs.EXTRA_KEY_LEFT,
+            AppPrefs.EXTRA_KEY_UP,
+            AppPrefs.EXTRA_KEY_DOWN,
+            AppPrefs.EXTRA_KEY_RIGHT,
+            AppPrefs.EXTRA_KEY_MINUS,
+            AppPrefs.EXTRA_KEY_SLASH,
+            AppPrefs.EXTRA_KEY_TILDE,
+            AppPrefs.EXTRA_KEY_PIPE,
+            AppPrefs.EXTRA_KEY_BACKTICK,
+            AppPrefs.EXTRA_KEY_BACKSPACE,
+            AppPrefs.EXTRA_KEY_DELETE,
+            AppPrefs.EXTRA_KEY_HOME,
+            AppPrefs.EXTRA_KEY_END,
+            AppPrefs.EXTRA_KEY_PGUP,
+            AppPrefs.EXTRA_KEY_PGDN,
+            AppPrefs.EXTRA_KEY_CTRL_C,
+            AppPrefs.EXTRA_KEY_CTRL_D,
+            AppPrefs.EXTRA_KEY_CTRL_L,
+            AppPrefs.EXTRA_KEY_CTRL_Z,
+            AppPrefs.EXTRA_KEY_EMPTY
+        )
+
+        private val FONT_OPTIONS = listOf(
+            FontOption(AppPrefs.FONT_JETBRAINS, "JetBrains Mono", null),
+            FontOption(
+                AppPrefs.FONT_FIRAMONO, "Fira Mono",
+                "https://raw.githubusercontent.com/google/fonts/main/ofl/firamono/FiraMono-Regular.ttf"
+            ),
+            FontOption(
+                AppPrefs.FONT_IBMPLEX, "IBM Plex Mono",
+                "https://raw.githubusercontent.com/google/fonts/main/ofl/ibmplexmono/IBMPlexMono-Regular.ttf"
+            ),
+            FontOption(
+                AppPrefs.FONT_UBUNTUMONO, "Ubuntu Mono",
+                "https://raw.githubusercontent.com/google/fonts/main/ufl/ubuntumono/UbuntuMono-Regular.ttf"
+            ),
+            FontOption(
+                AppPrefs.FONT_COUSINE, "Cousine",
+                "https://raw.githubusercontent.com/google/fonts/main/ofl/cousine/Cousine-Regular.ttf"
+            ),
+            FontOption(
+                AppPrefs.FONT_SHARETECH, "Share Tech Mono",
+                "https://raw.githubusercontent.com/google/fonts/main/ofl/sharetechmono/ShareTechMono-Regular.ttf"
+            )
+        )
 
         private const val MENU_COPY = 1
         private const val MENU_PASTE = 2
         private const val MENU_SESSION = 3
         private const val MENU_MORE = 4
 
-        private const val SELECTION_BAR_CLEARANCE_DP = 34
         private const val MAX_LOG_CHARS = 64 * 1024
     }
 }

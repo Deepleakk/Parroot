@@ -4,265 +4,159 @@
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:background="@drawable/bg_sheet"
-    android:scrollbars="none">
+    android:scrollbars="none"
+    android:tag="sheet">
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:paddingBottom="18dp">
+        android:paddingBottom="14dp">
 
         <View
             android:layout_width="36dp"
             android:layout_height="4dp"
             android:layout_gravity="center_horizontal"
             android:layout_marginTop="10dp"
-            android:background="@drawable/bg_handle" />
+            android:background="@drawable/bg_handle"
+            android:tag="handle" />
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:layout_gravity="center_horizontal"
             android:paddingStart="20dp"
-            android:paddingTop="14dp"
+            android:paddingTop="12dp"
             android:paddingEnd="20dp"
             android:paddingBottom="8dp"
-            android:text="Terminal options"
-            android:textColor="@color/text_primary"
-            android:textSize="16sp"
+            android:tag="text_secondary"
+            android:text="More"
+            android:textColor="@color/text_secondary"
+            android:textSize="12sp"
             android:textStyle="bold" />
 
-        <!-- Keep screen on -->
+        <!-- Extra keys visibility -->
         <LinearLayout
+            android:id="@+id/rowExtraKeys"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
+            android:layout_height="52dp"
+            android:background="?attr/selectableItemBackground"
+            android:clickable="true"
+            android:focusable="true"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingStart="20dp"
-            android:paddingTop="9dp"
-            android:paddingEnd="16dp"
-            android:paddingBottom="9dp">
-
-            <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:orientation="vertical"
-                android:paddingEnd="12dp">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="Keep screen on"
-                    android:textColor="@color/text_body"
-                    android:textSize="15sp" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="1dp"
-                    android:text="Never dim the display while the terminal is open"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="11sp" />
-            </LinearLayout>
-
-            <androidx.appcompat.widget.SwitchCompat
-                android:id="@+id/swKeepScreenOn"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content" />
-        </LinearLayout>
-
-        <!-- Extra keys -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingStart="20dp"
-            android:paddingTop="9dp"
-            android:paddingEnd="16dp"
-            android:paddingBottom="9dp">
-
-            <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:orientation="vertical"
-                android:paddingEnd="12dp">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="Extra keys"
-                    android:textColor="@color/text_body"
-                    android:textSize="15sp" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="1dp"
-                    android:text="Two equal rows: ESC CTRL ALT TAB ~ | above arrows and - /"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="11sp" />
-            </LinearLayout>
-
-            <androidx.appcompat.widget.SwitchCompat
-                android:id="@+id/swExtraKeys"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content" />
-        </LinearLayout>
-
-        <!-- Font size -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingStart="20dp"
-            android:paddingTop="6dp"
-            android:paddingEnd="20dp"
-            android:paddingBottom="6dp">
+            android:paddingStart="22dp"
+            android:paddingEnd="22dp">
 
             <TextView
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="Font size"
+                android:tag="text_body"
+                android:text="Extra keys"
                 android:textColor="@color/text_body"
                 android:textSize="15sp" />
 
-            <Button
-                android:id="@+id/btnFontDown"
-                android:layout_width="44dp"
-                android:layout_height="44dp"
-                android:background="@drawable/bg_key"
-                android:gravity="center"
-                android:includeFontPadding="false"
-                android:minWidth="44dp"
-                android:minHeight="44dp"
-                android:padding="0dp"
-                android:stateListAnimator="@null"
-                android:text="A−"
-                android:textAllCaps="false"
-                android:textColor="@color/text_body"
-                android:textSize="15sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/tvFontSize"
-                android:layout_width="44dp"
-                android:layout_height="wrap_content"
-                android:fontFamily="monospace"
-                android:gravity="center"
-                android:text="13"
-                android:textColor="@color/accent"
-                android:textSize="14sp" />
-
-            <Button
-                android:id="@+id/btnFontUp"
-                android:layout_width="44dp"
-                android:layout_height="44dp"
-                android:background="@drawable/bg_key"
-                android:gravity="center"
-                android:includeFontPadding="false"
-                android:minWidth="44dp"
-                android:minHeight="44dp"
-                android:padding="0dp"
-                android:stateListAnimator="@null"
-                android:text="A+"
-                android:textAllCaps="false"
-                android:textColor="@color/text_body"
-                android:textSize="15sp"
-                android:textStyle="bold" />
+            <ImageView
+                android:id="@+id/checkExtraKeys"
+                android:layout_width="22dp"
+                android:layout_height="22dp"
+                android:contentDescription="Enabled"
+                android:src="@drawable/ic_check"
+                android:tag="icon_check" />
         </LinearLayout>
 
-        <Button
-            android:id="@+id/rowPaste"
+        <!-- Opens the Style settings (colors and font) -->
+        <LinearLayout
+            android:id="@+id/rowStyle"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
+            android:layout_height="52dp"
             android:background="?attr/selectableItemBackground"
-            android:gravity="start|center_vertical"
-            android:minHeight="48dp"
-            android:paddingStart="20dp"
-            android:paddingEnd="20dp"
-            android:stateListAnimator="@null"
-            android:text="Paste from clipboard"
-            android:textAllCaps="false"
-            android:textColor="@color/text_body"
-            android:textSize="15sp" />
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="22dp"
+            android:paddingEnd="22dp">
 
-        <Button
-            android:id="@+id/rowClear"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:background="?attr/selectableItemBackground"
-            android:gravity="start|center_vertical"
-            android:minHeight="48dp"
-            android:paddingStart="20dp"
-            android:paddingEnd="20dp"
-            android:stateListAnimator="@null"
-            android:text="Clear terminal"
-            android:textAllCaps="false"
-            android:textColor="@color/text_body"
-            android:textSize="15sp" />
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:tag="text_body"
+                android:text="Style"
+                android:textColor="@color/text_body"
+                android:textSize="15sp" />
 
-        <Button
-            android:id="@+id/rowRestart"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:background="?attr/selectableItemBackground"
-            android:gravity="start|center_vertical"
-            android:minHeight="48dp"
-            android:paddingStart="20dp"
-            android:paddingEnd="20dp"
-            android:stateListAnimator="@null"
-            android:text="Restart session"
-            android:textAllCaps="false"
-            android:textColor="@color/text_body"
-            android:textSize="15sp" />
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:tag="text_secondary"
+                android:text="›"
+                android:textColor="@color/text_secondary"
+                android:textSize="20sp" />
+        </LinearLayout>
 
-        <Button
-            android:id="@+id/rowDiagnostics"
+        <!-- Wakelock state -->
+        <LinearLayout
+            android:id="@+id/rowWakelock"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
+            android:layout_height="52dp"
             android:background="?attr/selectableItemBackground"
-            android:gravity="start|center_vertical"
-            android:minHeight="48dp"
-            android:paddingStart="20dp"
-            android:paddingEnd="20dp"
-            android:stateListAnimator="@null"
-            android:text="Diagnostics log"
-            android:textAllCaps="false"
-            android:textColor="@color/text_body"
-            android:textSize="15sp" />
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="22dp"
+            android:paddingEnd="22dp">
 
-        <Button
-            android:id="@+id/rowReinstall"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:background="?attr/selectableItemBackground"
-            android:gravity="start|center_vertical"
-            android:minHeight="48dp"
-            android:paddingStart="20dp"
-            android:paddingEnd="20dp"
-            android:stateListAnimator="@null"
-            android:text="Reinstall rootfs"
-            android:textAllCaps="false"
-            android:textColor="@color/text_body"
-            android:textSize="15sp" />
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:tag="text_body"
+                android:text="Wakelock held"
+                android:textColor="@color/text_body"
+                android:textSize="15sp" />
 
-        <Button
-            android:id="@+id/rowAbout"
+            <ImageView
+                android:id="@+id/checkWakelock"
+                android:layout_width="22dp"
+                android:layout_height="22dp"
+                android:contentDescription="Wakelock held"
+                android:src="@drawable/ic_check"
+                android:tag="icon_check" />
+        </LinearLayout>
+
+        <!-- Keep screen on -->
+        <LinearLayout
+            android:id="@+id/rowKeepScreenOn"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
+            android:layout_height="52dp"
             android:background="?attr/selectableItemBackground"
-            android:gravity="start|center_vertical"
-            android:minHeight="48dp"
-            android:paddingStart="20dp"
-            android:paddingEnd="20dp"
-            android:stateListAnimator="@null"
-            android:text="About Parroot"
-            android:textAllCaps="false"
-            android:textColor="@color/text_secondary"
-            android:textSize="15sp" />
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="22dp"
+            android:paddingEnd="22dp">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:tag="text_body"
+                android:text="Keep screen on"
+                android:textColor="@color/text_body"
+                android:textSize="15sp" />
+
+            <ImageView
+                android:id="@+id/checkKeepScreenOn"
+                android:layout_width="22dp"
+                android:layout_height="22dp"
+                android:contentDescription="Keep screen on"
+                android:src="@drawable/ic_check"
+                android:tag="icon_check" />
+        </LinearLayout>
     </LinearLayout>
 </ScrollView>

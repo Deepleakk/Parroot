@@ -41,6 +41,7 @@ class ParrootService : Service() {
     override fun onCreate() {
         super.onCreate()
         createChannel()
+        wakelockHeld = false
         // Default is released: foreground priority alone is enough for most
         // sessions, and holding a wakelock burns battery until asked.
         startAsForeground()
@@ -57,6 +58,9 @@ class ParrootService : Service() {
             // priority, only the wakelock is dropped (screen off, device
             // idle -> the kernel may suspend us). Pressing it again re-takes it.
             ACTION_WAKELOCK -> toggleWakeLock()
+            ACTION_SET_WAKELOCK -> {
+                if (intent.getBooleanExtra(EXTRA_HOLD, false)) acquireWakeLock() else releaseWakeLock()
+            }
             ACTION_REFRESH -> Unit
         }
         // Re-shown on every start so the notification reflects the newest state.
@@ -69,6 +73,7 @@ class ParrootService : Service() {
             if (it.isHeld) it.release()
         }
         wakeLock = null
+        wakelockHeld = false
         running = false
         super.onDestroy()
     }
@@ -166,14 +171,17 @@ class ParrootService : Service() {
     private fun toggleWakeLock() {
         val current = wakeLock
         if (current != null && current.isHeld) {
-            current.release()
+            releaseWakeLock()
         } else {
             acquireWakeLock()
         }
     }
 
     private fun acquireWakeLock() {
-        if (wakeLock?.isHeld == true) return
+        if (wakeLock?.isHeld == true) {
+            wakelockHeld = true
+            return
+        }
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Parroot:session").apply {
             setReferenceCounted(false)
@@ -181,6 +189,13 @@ class ParrootService : Service() {
             // user leaves it held, and onDestroy releases it.
             acquire()
         }
+        wakelockHeld = true
+    }
+
+    private fun releaseWakeLock() {
+        val current = wakeLock
+        if (current != null && current.isHeld) current.release()
+        wakelockHeld = false
     }
 
     companion object {
@@ -188,11 +203,36 @@ class ParrootService : Service() {
         const val NOTIFICATION_ID = 7
         const val ACTION_STOP = "my.parroot.tool.action.STOP"
         const val ACTION_WAKELOCK = "my.parroot.tool.action.WAKELOCK"
+        const val ACTION_SET_WAKELOCK = "my.parroot.tool.action.SET_WAKELOCK"
         const val ACTION_REFRESH = "my.parroot.tool.action.REFRESH"
+        const val EXTRA_HOLD = "hold"
 
         /** True while the service is the foreground service of this process. */
         @Volatile
         var running: Boolean = false
+
+        /** Mirrors the current wakelock state for the More panel checkmark. */
+        @Volatile
+        var wakelockHeld: Boolean = false
+
+        fun setWakelock(context: Context, hold: Boolean): Boolean {
+            if (!running) {
+                wakelockHeld = false
+                return false
+            }
+            val app = context.applicationContext
+            val intent = Intent(app, ParrootService::class.java).apply {
+                action = ACTION_SET_WAKELOCK
+                putExtra(EXTRA_HOLD, hold)
+            }
+            return try {
+                app.startService(intent)
+                true
+            } catch (e: Exception) {
+                // Service torn down between the flag check and the call.
+                false
+            }
+        }
 
         fun start(context: Context) {
             val app = context.applicationContext
