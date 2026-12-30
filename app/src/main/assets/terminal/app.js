@@ -5,16 +5,19 @@
  *   Kotlin -> JS : Parroot.write(base64 bytes), clear, reset, fit, focus,
  *                  setFontSize, setCursorBlink, cancelLongPress, clearSelection
  *   JS -> Kotlin : AndroidBridge.ready(cols, rows), input(string),
- *                  resize(cols, rows), onLongPress(x, y, text),
- *                  onSelectionChanged(text), animationsEnabled()
+ *                  resize(cols, rows), onLongPress(x, y, text, rect),
+ *                  onSelectionChanged(text, active, rect), animationsEnabled()
  *
  * Output is passed around as raw bytes (Uint8Array) so UTF-8 sequences split
  * across read() chunks are reassembled by xterm's own UTF-8 decoder.
  *
- * Text selection: long-pressing selects the word (or the trimmed line when
- * the press lands on a separator) and opens Android's floating ActionMode
- * through AndroidBridge.onLongPress(); dragging extends the selection. Copy,
- * paste, session and more... live in that native bar, not in the WebView.
+ * Text selection: long-pressing selects the word under the finger, or the
+ * single cell (blank cells included) when there is no word there. Two handles
+ * below the selection extend either endpoint across rows and blank cells.
+ * While a selection exists the viewport stays pinned to the line where it
+ * started so output does not scroll the text away; clearing the selection
+ * resumes following the bottom. Android's floating ActionMode is opened
+ * through AndroidBridge.onLongPress() and anchored to the selection rect.
  */
 (function () {
   "use strict";
@@ -22,7 +25,6 @@
   var term = null;
   var fit = null;
   var started = false;
-  var cancelTouchTimer = function () {};
 
   function bridge() {
     return (typeof AndroidBridge !== "undefined") ? AndroidBridge : null;
@@ -37,64 +39,420 @@
     return out;
   }
 
+  function centerTerminal() {
+    var host = document.getElementById("term");
+    var screen = document.querySelector(".xterm-screen");
+    if (!host || !screen) return;
+    var width = screen.getBoundingClientRect().width;
+    if (width <= 0) return;
+    var style = window.getComputedStyle(host);
+    var padLeft = parseFloat(style.paddingLeft) || 0;
+    var padRight = parseFloat(style.paddingRight) || 0;
+    var contentWidth = host.clientWidth - padLeft - padRight;
+    // Shift the grid by half the unused width so the left and right gutters
+    // stay equal at any font size without changing FitAddon's available width.
+    var half = Math.max(0, (contentWidth - width) / 2);
+    screen.style.left = half + "px";
+  }
+
   function fitNow() {
     if (!term || !fit) return;
     try {
       fit.fit();
+      centerTerminal();
     } catch (e) {
       /* layout not ready yet */
     }
+    if (selection) scheduleHandles();
   }
 
   // ---- touch text selection -------------------------------------------------
 
-  function cellFromPoint(clientX, clientY) {
+  var selection = null; // { start:{row,col}, end:{row,col}, pinLine:number }
+  var selectionOverlay = null;
+  var handleStart = null;
+  var handleEnd = null;
+  var dragSource = null; // handle element currently receiving touches
+  var draggingHandle = null; // "start" | "end" | null
+  var activeDrag = false; // finger still down after long-press
+  var dragBase = null; // { start, end } word selected by long-press
+  var edgeTimer = null;
+  var edgePoint = null;
+  var handlesFrame = 0;
+  var cancelTouchTimer = function () {};
+
+  function screenMetrics() {
+    if (!term) return null;
     var screen = document.querySelector(".xterm-screen");
-    if (!screen || !term) return null;
+    if (!screen) return null;
     var rect = screen.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
-    var col = Math.floor((clientX - rect.left) / rect.width * term.cols);
-    var rowView = Math.floor((clientY - rect.top) / rect.height * term.rows);
+    return {
+      rect: rect,
+      cellW: rect.width / term.cols,
+      cellH: rect.height / term.rows
+    };
+  }
+
+  function cellFromPoint(clientX, clientY, biasY) {
+    var m = screenMetrics();
+    if (!m) return null;
+    var buf = term.buffer.active;
+    var col = Math.floor((clientX - m.rect.left) / m.cellW);
+    var rowView = Math.floor((clientY + (biasY || 0) - m.rect.top) / m.cellH);
     col = Math.max(0, Math.min(term.cols - 1, col));
     rowView = Math.max(0, Math.min(term.rows - 1, rowView));
-    var buf = term.buffer.active;
     var row = buf.viewportY + rowView;
-    if (row < 0 || row >= buf.length) return null;
-    var line = buf.getLine(row);
-    if (!line) return null;
-    return { col: col, row: row, text: line.translateToString(true) };
+    if (row < 0) row = 0;
+    if (row >= buf.length) row = Math.max(0, buf.length - 1);
+    return { col: col, row: row };
+  }
+
+  function cloneCell(cell) {
+    return { col: cell.col, row: cell.row };
+  }
+
+  function compareCells(a, b) {
+    if (a.row !== b.row) return a.row < b.row ? -1 : 1;
+    if (a.col !== b.col) return a.col < b.col ? -1 : 1;
+    return 0;
   }
 
   function isWordChar(ch) {
     return !!ch && !/[\s()\[\]{}'"`,;]/.test(ch);
   }
 
-  // Selects the word under the press. If the press lands on whitespace or a
-  // separator, the whole trimmed line is selected so Copy still has a target.
-  function beginWordSelection(clientX, clientY) {
-    var pos = cellFromPoint(clientX, clientY);
-    if (!pos || !pos.text.length) return null;
-    var text = pos.text;
-    var col = Math.min(pos.col, text.length - 1);
-    var start = col;
-    var end = col;
-    if (isWordChar(text[col])) {
-      while (start > 0 && isWordChar(text[start - 1])) start--;
-      while (end + 1 < text.length && isWordChar(text[end + 1])) end++;
-    } else {
-      start = 0;
-      end = text.length - 1;
-      while (start < text.length && /\s/.test(text[start])) start++;
-      while (end >= 0 && /\s/.test(text[end])) end--;
-      if (start > end) return null;
+  function orderedSelection() {
+    if (!selection) return null;
+    if (compareCells(selection.start, selection.end) <= 0) {
+      return { start: selection.start, end: selection.end };
     }
-    term.select(start, pos.row, end - start + 1);
-    return {
-      row: pos.row,
-      lineLen: text.length,
-      anchorStart: start,
-      anchorEnd: end
+    return { start: selection.end, end: selection.start };
+  }
+
+  function repeatSpaces(count) {
+    var s = "";
+    for (var i = 0; i < count; i++) s += " ";
+    return s;
+  }
+
+  // Reads the selected grid cells directly from the buffer so trailing blank
+  // cells and completely empty lines can be selected like in a normal terminal.
+  function selectionText() {
+    var o = orderedSelection();
+    if (!o || !term) return "";
+    var buf = term.buffer.active;
+    var parts = [];
+    for (var row = o.start.row; row <= o.end.row; row++) {
+      var line = buf.getLine(row);
+      var c0 = (row === o.start.row) ? o.start.col : 0;
+      var c1 = (row === o.end.row) ? o.end.col + 1 : term.cols;
+      var lineLen = line ? line.length : 0;
+      var from = Math.min(c0, lineLen);
+      var to = Math.min(c1, lineLen);
+      var piece = (line && to > from) ? line.translateToString(false, from, to) : "";
+      if (lineLen < c1) {
+        var padFrom = Math.max(c0, lineLen);
+        if (c1 > padFrom) piece += repeatSpaces(c1 - padFrom);
+      }
+      if (row === o.start.row) {
+        parts.push(piece);
+      } else if (line && line.isWrapped && parts.length) {
+        parts[parts.length - 1] += piece;
+      } else {
+        parts.push(piece);
+      }
+    }
+    var text = parts.join("\n");
+    if (/\S/.test(text)) {
+      // Trim only the right edge of real text; an all-blank selection keeps
+      // its spaces so copying empty cells still yields something.
+      text = parts.map(function (part) {
+        return part.replace(/ +$/, "");
+      }).join("\n");
+    }
+    return text;
+  }
+
+  function applySelectionToTerm() {
+    var o = orderedSelection();
+    if (!o || !term) return;
+    var cells = (o.end.row - o.start.row) * term.cols +
+      (o.end.col - o.start.col) + 1;
+    if (cells > 0) term.select(o.start.col, o.start.row, cells);
+  }
+
+  // Rect reported to Kotlin for positioning the floating ActionMode. It is
+  // anchored to the first selected row so the bar stays inside the terminal
+  // instead of dropping below the WebView over the extra keys.
+  function selectionRect() {
+    var o = orderedSelection();
+    var m = screenMetrics();
+    if (!o || !term || !m) return null;
+    var buf = term.buffer.active;
+    var rowView = o.start.row - buf.viewportY;
+    if (rowView < 0 || rowView >= term.rows) return null;
+    var left, right;
+    if (o.end.row > o.start.row) {
+      left = m.rect.left;
+      right = m.rect.right;
+    } else {
+      left = m.rect.left + o.start.col * m.cellW;
+      right = m.rect.left + (o.end.col + 1) * m.cellW;
+    }
+    var top = m.rect.top + rowView * m.cellH;
+    return { left: left, top: top, right: right, bottom: top + m.cellH };
+  }
+
+  function reportSelection(active) {
+    var b = bridge();
+    if (!b || !b.onSelectionChanged) return;
+    var text = (active && selection) ? selectionText() : "";
+    var rect = (active && selection) ? selectionRect() : null;
+    if (rect) {
+      b.onSelectionChanged(
+        text, true,
+        Math.round(rect.left), Math.round(rect.top),
+        Math.round(rect.right), Math.round(rect.bottom)
+      );
+    } else {
+      b.onSelectionChanged(text, !!active, 0, 0, 0, 0);
+    }
+  }
+
+  function positionHandles() {
+    if (!handleStart || !handleEnd) return;
+    var m = screenMetrics();
+    if (!selection || !m || !term) {
+      handleStart.style.display = "none";
+      handleEnd.style.display = "none";
+      return;
+    }
+    var buf = term.buffer.active;
+    var host = document.getElementById("term");
+    var containerBottom = host ? host.getBoundingClientRect().bottom : window.innerHeight;
+    // Each handle stays attached to its own endpoint even after the two
+    // endpoints cross, so the knob under the finger never jumps away.
+    var cmp = compareCells(selection.start, selection.end);
+    var startAtRight = cmp > 0;
+    var endAtRight = cmp >= 0;
+
+    function place(el, cell, isRightEdge) {
+      var rowView = cell.row - buf.viewportY;
+      if (rowView < 0 || rowView >= term.rows) {
+        el.style.display = "none";
+        return;
+      }
+      var x = m.rect.left + (cell.col + (isRightEdge ? 1 : 0)) * m.cellW;
+      var yTop = m.rect.top + rowView * m.cellH;
+      var yBottom = yTop + m.cellH;
+      var spaceBelow = containerBottom - yBottom;
+      var spaceAbove = yTop;
+      var above;
+      if (spaceBelow >= 30) above = false;
+      else if (spaceAbove >= 30) above = true;
+      else above = spaceAbove > spaceBelow;
+      var y = above ? yTop : yBottom;
+      el.style.display = "block";
+      el.style.left = x + "px";
+      el.style.top = y + "px";
+      if (above) el.classList.add("above");
+      else el.classList.remove("above");
+    }
+
+    place(handleStart, selection.start, startAtRight);
+    place(handleEnd, selection.end, endAtRight);
+  }
+
+  function scheduleHandles() {
+    if (handlesFrame) return;
+    handlesFrame = window.requestAnimationFrame(function () {
+      handlesFrame = 0;
+      positionHandles();
+    });
+  }
+
+  function ensureSelectionOverlay() {
+    if (selectionOverlay) return;
+    selectionOverlay = document.createElement("div");
+    selectionOverlay.id = "selection-handles";
+    handleStart = document.createElement("div");
+    handleStart.className = "parroot-handle";
+    handleStart.setAttribute("data-role", "start");
+    handleEnd = document.createElement("div");
+    handleEnd.className = "parroot-handle";
+    handleEnd.setAttribute("data-role", "end");
+    selectionOverlay.appendChild(handleStart);
+    selectionOverlay.appendChild(handleEnd);
+    document.body.appendChild(selectionOverlay);
+    attachHandle(handleStart, "start");
+    attachHandle(handleEnd, "end");
+  }
+
+  function stopEdgeTimer() {
+    if (edgeTimer) {
+      clearInterval(edgeTimer);
+      edgeTimer = null;
+    }
+  }
+
+  function doEdgeScroll() {
+    if (!edgePoint || (!activeDrag && !draggingHandle) || !selection) {
+      stopEdgeTimer();
+      return;
+    }
+    var m = screenMetrics();
+    if (!m) return;
+    var scrolled = false;
+    if (edgePoint.y < m.rect.top + m.cellH * 1.2) {
+      term.scrollLines(-1);
+      scrolled = true;
+    } else if (edgePoint.y > m.rect.bottom - m.cellH * 1.2) {
+      term.scrollLines(1);
+      scrolled = true;
+    }
+    if (scrolled) {
+      selection.pinLine = term.buffer.active.viewportY;
+      applyDragPoint(edgePoint.x, edgePoint.y, edgePoint.bias || 0);
+    }
+  }
+
+  function updateEdgeScroll(point) {
+    edgePoint = point;
+    var m = screenMetrics();
+    if (!m) return;
+    var nearEdge = point.y < m.rect.top + m.cellH * 1.2 ||
+      point.y > m.rect.bottom - m.cellH * 1.2;
+    if (nearEdge) {
+      if (!edgeTimer) edgeTimer = setInterval(doEdgeScroll, 60);
+    } else {
+      stopEdgeTimer();
+    }
+  }
+
+  function applyDragPoint(clientX, clientY, biasY) {
+    if (!selection || !term) return;
+    var pos = cellFromPoint(clientX, clientY, biasY);
+    if (!pos) return;
+    if (activeDrag && dragBase) {
+      if (compareCells(pos, dragBase.start) < 0) {
+        selection.start = cloneCell(pos);
+        selection.end = cloneCell(dragBase.end);
+      } else if (compareCells(pos, dragBase.end) > 0) {
+        selection.start = cloneCell(dragBase.start);
+        selection.end = cloneCell(pos);
+      } else {
+        selection.start = cloneCell(dragBase.start);
+        selection.end = cloneCell(dragBase.end);
+      }
+    } else if (draggingHandle === "start") {
+      selection.start = cloneCell(pos);
+    } else if (draggingHandle === "end") {
+      selection.end = cloneCell(pos);
+    } else {
+      return;
+    }
+    applySelectionToTerm();
+    scheduleHandles();
+    reportSelection(true);
+  }
+
+  function attachHandle(el, role) {
+    el.addEventListener("touchstart", function (ev) {
+      if (!selection) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      dragSource = el;
+      draggingHandle = role;
+      activeDrag = false;
+      dragBase = null;
+      // The knob sits 20 CSS px outside the cell edge; subtract that offset
+      // so grabbing the knob keeps the endpoint on the same row.
+      var bias = el.classList.contains("above") ? 20 : -20;
+      var t = ev.touches[0];
+      edgePoint = { x: t.clientX, y: t.clientY, bias: bias };
+    }, { passive: false });
+
+    el.addEventListener("touchmove", function (ev) {
+      if (dragSource !== el) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      var t = ev.touches[0];
+      var bias = el.classList.contains("above") ? 20 : -20;
+      applyDragPoint(t.clientX, t.clientY, bias);
+      updateEdgeScroll({ x: t.clientX, y: t.clientY, bias: bias });
+    }, { passive: false });
+
+    function endHandleDrag(ev) {
+      if (dragSource !== el) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      dragSource = null;
+      draggingHandle = null;
+      stopEdgeTimer();
+      edgePoint = null;
+    }
+
+    el.addEventListener("touchend", endHandleDrag, { passive: false });
+    el.addEventListener("touchcancel", endHandleDrag, { passive: false });
+  }
+
+  function beginSelectionAt(clientX, clientY) {
+    var pos = cellFromPoint(clientX, clientY, 0);
+    if (!pos || !term) return false;
+    var line = term.buffer.active.getLine(pos.row);
+    var text = line ? line.translateToString(true) : "";
+    var start = cloneCell(pos);
+    var end = cloneCell(pos);
+    if (pos.col < text.length && isWordChar(text[pos.col])) {
+      while (start.col > 0 && isWordChar(text[start.col - 1])) start.col--;
+      while (end.col + 1 < text.length && isWordChar(text[end.col + 1])) end.col++;
+    }
+    // A press on a blank cell or separator selects that single cell; dragging
+    // or the handles can then grow the range across empty cells and rows.
+    selection = {
+      start: start,
+      end: end,
+      pinLine: term.buffer.active.viewportY
     };
+    ensureSelectionOverlay();
+    applySelectionToTerm();
+    scheduleHandles();
+    return true;
+  }
+
+  function clearSelectionInternal(resumeScroll) {
+    stopEdgeTimer();
+    dragSource = null;
+    draggingHandle = null;
+    activeDrag = false;
+    dragBase = null;
+    edgePoint = null;
+    selection = null;
+    if (handleStart) handleStart.style.display = "none";
+    if (handleEnd) handleEnd.style.display = "none";
+    if (term && term.hasSelection && term.hasSelection()) {
+      term.clearSelection();
+    }
+    if (resumeScroll && term) {
+      term.scrollToBottom();
+    }
+  }
+
+  function clearSelectionFromUserInput() {
+    if (!selection && !(term && term.hasSelection && term.hasSelection())) return;
+    clearSelectionInternal(true);
+    reportSelection(false);
+  }
+
+  function restorePinnedViewport() {
+    if (!term || !selection) return;
+    var buf = term.buffer.active;
+    var target = selection.pinLine;
+    if (target > buf.baseY) target = buf.baseY;
+    if (target < 0) target = 0;
+    if (buf.viewportY !== target) term.scrollToLine(target);
+    scheduleHandles();
   }
 
   function installTouchSelection(el) {
@@ -102,7 +460,7 @@
     var downX = 0;
     var downY = 0;
     var moved = false;
-    var selecting = null; // { row, lineLen, anchorStart, anchorEnd }
+    var tapClears = false;
 
     function cancelTimer() {
       if (timer) {
@@ -111,102 +469,127 @@
       }
     }
 
-    function reportSelection() {
-      var b = bridge();
-      if (b && b.onSelectionChanged) {
-        b.onSelectionChanged(term ? term.getSelection() : "");
-      }
-    }
-
-    function setSelection(selectingInfo, pos) {
-      if (!term || !selectingInfo || !pos) return;
-      var anchorRow = selectingInfo.row;
-      var anchorStart = selectingInfo.anchorStart;
-      var anchorEnd = selectingInfo.anchorEnd;
-      var row = pos.row;
-      var col = pos.col;
-      var startRow, startCol, endRow, endCol;
-      if (row < anchorRow || (row === anchorRow && col < anchorStart)) {
-        startRow = row;
-        startCol = col;
-        endRow = anchorRow;
-        endCol = anchorEnd;
-      } else if (row > anchorRow || (row === anchorRow && col > anchorEnd)) {
-        startRow = anchorRow;
-        startCol = anchorStart;
-        endRow = row;
-        endCol = col;
-      } else {
-        startRow = anchorRow;
-        startCol = anchorStart;
-        endRow = anchorRow;
-        endCol = anchorEnd;
-      }
-      var cells = (endRow - startRow) * term.cols + (endCol - startCol) + 1;
-      if (cells > 0) {
-        term.select(startCol, startRow, cells);
-        reportSelection();
-      }
-    }
-
     cancelTouchTimer = function () {
       cancelTimer();
-      selecting = null;
+      activeDrag = false;
+      dragBase = null;
+      stopEdgeTimer();
+      edgePoint = null;
     };
 
+    // Capture phase: xterm's own touchmove scrolls the viewport, so while a
+    // long-press drag is extending a selection this listener must intercept
+    // the event before it reaches xterm.
     el.addEventListener("touchstart", function (ev) {
+      if (ev.target && ev.target.classList &&
+          ev.target.classList.contains("parroot-handle")) {
+        return;
+      }
       cancelTimer();
-      selecting = null;
       if (ev.touches.length !== 1) {
-        cancelTouchTimer();
+        activeDrag = false;
+        dragBase = null;
+        stopEdgeTimer();
+        tapClears = false;
         return;
       }
       var t = ev.touches[0];
       downX = t.clientX;
       downY = t.clientY;
       moved = false;
+      tapClears = !!selection;
       timer = setTimeout(function () {
         timer = null;
         if (moved) return;
-        selecting = beginWordSelection(downX, downY);
+        if (!beginSelectionAt(downX, downY)) return;
+        tapClears = false;
+        activeDrag = true;
+        dragBase = {
+          start: cloneCell(selection.start),
+          end: cloneCell(selection.end)
+        };
+        edgePoint = { x: downX, y: downY, bias: 0 };
         var b = bridge();
         if (b && b.haptic) b.haptic();
-        var selected = term ? term.getSelection() : "";
+        var text = selectionText();
+        var rect = selectionRect();
         if (b && b.onLongPress) {
-          b.onLongPress(Math.round(downX), Math.round(downY), selected);
+          b.onLongPress(
+            Math.round(downX), Math.round(downY), text,
+            rect ? Math.round(rect.left) : 0,
+            rect ? Math.round(rect.top) : 0,
+            rect ? Math.round(rect.right) : 0,
+            rect ? Math.round(rect.bottom) : 0
+          );
         }
-        if (b && b.onSelectionChanged) b.onSelectionChanged(selected);
+        reportSelection(true);
       }, 420);
-    }, { passive: true });
+    }, { passive: false, capture: true });
 
     el.addEventListener("touchmove", function (ev) {
+      if (dragSource) return;
       if (!ev.touches.length) return;
       if (ev.touches.length > 1) {
-        cancelTouchTimer();
+        cancelTimer();
+        activeDrag = false;
+        dragBase = null;
+        tapClears = false;
+        stopEdgeTimer();
         return;
       }
       var t = ev.touches[0];
-      if (selecting) {
+      if (activeDrag) {
         ev.preventDefault();
-        var pos = cellFromPoint(t.clientX, t.clientY);
-        if (pos) setSelection(selecting, pos);
+        ev.stopPropagation();
+        applyDragPoint(t.clientX, t.clientY, 0);
+        updateEdgeScroll({ x: t.clientX, y: t.clientY, bias: 0 });
         return;
       }
       if (Math.abs(t.clientX - downX) > 10 || Math.abs(t.clientY - downY) > 10) {
         moved = true;
+        tapClears = false;
         cancelTimer();
       }
-    }, { passive: false });
+    }, { passive: false, capture: true });
 
-    el.addEventListener("touchend", function () {
+    el.addEventListener("touchend", function (ev) {
+      if (dragSource) return;
       cancelTimer();
-      // Keep the selection and the native bar open; copying is explicit.
-      selecting = null;
-    }, { passive: true });
+      if (activeDrag) {
+        activeDrag = false;
+        dragBase = null;
+        stopEdgeTimer();
+        edgePoint = null;
+      } else if (tapClears && !moved) {
+        // A plain tap outside the selection dismisses it and resumes follow.
+        clearSelectionFromUserInput();
+      }
+      tapClears = false;
+    }, { passive: false, capture: true });
 
-    el.addEventListener("touchcancel", function () {
+    el.addEventListener("touchcancel", function (ev) {
+      if (dragSource) return;
       cancelTimer();
-      selecting = null;
+      tapClears = false;
+      if (activeDrag) {
+        activeDrag = false;
+        dragBase = null;
+        stopEdgeTimer();
+        edgePoint = null;
+      }
+    }, { passive: false, capture: true });
+
+    // Bubble phase: xterm has already applied manual scrolling; remember the
+    // new viewport line so output stays frozen there while selection is open.
+    el.addEventListener("touchmove", function () {
+      if (selection && !activeDrag && !dragSource) {
+        window.requestAnimationFrame(function () {
+          if (selection && !activeDrag && !dragSource) {
+            selection.pinLine = term.buffer.active.viewportY;
+            scheduleHandles();
+          }
+        });
+      }
     }, { passive: true });
   }
 
@@ -398,16 +781,36 @@
       fit = new FitAddon.FitAddon();
       term.loadAddon(fit);
       term.open(document.getElementById("term"));
+      // The viewport hides its scrollbar through CSS, so xterm's measured
+      // width is 0 and it falls back to a 15 px right gutter that FitAddon
+      // then subtracts from the terminal width. Force it to 0 so text and
+      // padding stay symmetric on both edges.
+      if (term._core && term._core.viewport) {
+        term._core.viewport.scrollBarWidth = 0;
+      }
       installAndroidComposition(term);
 
       term.onData(function (data) {
+        if (data) clearSelectionFromUserInput();
         var b = bridge();
         if (b) b.input(data);
       });
 
       term.onResize(function (size) {
+        scheduleHandles();
         var b = bridge();
         if (started && b) b.resize(size.cols, size.rows);
+      });
+
+      term.onScroll(function () {
+        if (selection) scheduleHandles();
+      });
+
+      // Output keeps arriving while text is selected. Restore the pinned
+      // viewport after each parsed write so the selection stays in place
+      // instead of following the bottom.
+      term.onWriteParsed(function () {
+        if (selection) restorePinnedViewport();
       });
 
       window.addEventListener("resize", function () {
@@ -431,11 +834,7 @@
 
       // Typing on the soft keyboard clears any selection, like a real terminal.
       term.onKey(function () {
-        if (term.hasSelection && term.hasSelection()) {
-          term.clearSelection();
-          var b = bridge();
-          if (b && b.onSelectionChanged) b.onSelectionChanged("");
-        }
+        clearSelectionFromUserInput();
       });
 
       fitNow();
@@ -463,13 +862,17 @@
 
     clear: function () {
       if (term) {
+        clearSelectionInternal(false);
         term.write("\u001bc");
+        term.scrollToBottom();
       }
     },
 
     reset: function () {
       if (term) {
+        clearSelectionInternal(false);
         term.reset();
+        term.scrollToBottom();
         fitNow();
       }
     },
@@ -490,9 +893,7 @@
     },
 
     clearSelection: function () {
-      if (term && term.hasSelection && term.hasSelection()) {
-        term.clearSelection();
-      }
+      clearSelectionInternal(true);
     },
 
     fit: fitNow,

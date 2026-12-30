@@ -2,6 +2,7 @@ package my.parroot.tool
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.annotation.TargetApi
 import android.app.Dialog
 import android.content.ActivityNotFoundException
 import android.content.ClipData
@@ -10,6 +11,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
@@ -102,8 +104,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var extraKeysRow: LinearLayout
 
     // Framework floating ActionMode shown on long-press over the terminal.
+    // selectionRect is the selected area in WebView pixels; the floating bar
+    // anchors to it instead of the whole WebView so it stays inside the
+    // terminal rather than dropping over the extra keys.
     private var selectionActionMode: ActionMode? = null
-    private var clearSelectionOnModeDestroy = true
+    private var selectionRect = Rect()
 
     // ----------------------------------------------------------- managers
     private lateinit var prefs: AppPrefs
@@ -142,7 +147,7 @@ class MainActivity : AppCompatActivity() {
             if (!isDestroyed) {
                 TerminalSession.stopAll()
                 clearLatches()
-                finishSelectionActionMode(clearSelection = false)
+                finishSelectionActionMode()
                 sessionServiceStarted = false
                 jsWrite("\r\n\u001b[38;5;244m[session stopped]\u001b[0m\r\n")
             }
@@ -150,7 +155,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val activeReplacedHandler: (TerminalSession) -> Unit = { replacement ->
-        finishSelectionActionMode(clearSelection = false)
+        finishSelectionActionMode()
         clearLatches()
         resetTerminalThen {
             if (!isDestroyed) {
@@ -173,7 +178,7 @@ class MainActivity : AppCompatActivity() {
             appendLog("[OK] Session ended (exit code $exitCode); closing app.")
             sessionServiceStarted = false
             ParrootService.stop(this@MainActivity)
-            finishSelectionActionMode(clearSelection = false)
+            finishSelectionActionMode()
             finish()
         }
 
@@ -470,7 +475,7 @@ class MainActivity : AppCompatActivity() {
         TerminalSession.stopAll()
         ParrootService.stop(this)
         sessionServiceStarted = false
-        finishSelectionActionMode(clearSelection = false)
+        finishSelectionActionMode()
         screenPermission.visibility = View.GONE
         screenTerminal.visibility = View.GONE
         screenInstall.visibility = View.VISIBLE
@@ -649,7 +654,7 @@ class MainActivity : AppCompatActivity() {
                         if (webReady) {
                             terminalView.evaluateJavascript("Parroot.cancelLongPress()", null)
                         }
-                        finishSelectionActionMode(clearSelection = true)
+                        finishSelectionActionMode()
                     }
                     pinching
                 }
@@ -731,16 +736,45 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
-        fun onLongPress(x: Int, y: Int, text: String) {
-            runOnUiThread { showSelectionActionMode(text) }
+        fun onLongPress(
+            x: Int,
+            y: Int,
+            text: String,
+            left: Int,
+            top: Int,
+            right: Int,
+            bottom: Int
+        ) {
+            runOnUiThread {
+                updateSelectionRect(left, top, right, bottom)
+                showSelectionActionMode(text)
+            }
         }
 
         @JavascriptInterface
-        fun onSelectionChanged(text: String) {
+        fun onSelectionChanged(
+            text: String,
+            active: Boolean,
+            left: Int,
+            top: Int,
+            right: Int,
+            bottom: Int
+        ) {
             runOnUiThread {
-                selectedText = text
-                if (text.isEmpty() && selectionActionMode != null) {
-                    finishSelectionActionMode(clearSelection = false)
+                if (active) {
+                    selectedText = text
+                    updateSelectionRect(left, top, right, bottom)
+                    val mode = selectionActionMode
+                    if (mode != null) {
+                        mode.invalidate()
+                        invalidateSelectionBar(mode)
+                    }
+                } else {
+                    selectedText = ""
+                    selectionRect.setEmpty()
+                    if (selectionActionMode != null) {
+                        finishSelectionActionMode()
+                    }
                 }
             }
         }
@@ -763,63 +797,119 @@ class MainActivity : AppCompatActivity() {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
 
-    private fun showSelectionActionMode(text: String) {
-        selectedText = text
-        if (selectionActionMode != null) {
-            selectionActionMode?.invalidate()
-            return
+    private fun updateSelectionRect(left: Int, top: Int, right: Int, bottom: Int) {
+        if (right > left && bottom > top) {
+            val density = resources.displayMetrics.density
+            selectionRect.set(
+                (left * density).roundToInt(),
+                (top * density).roundToInt(),
+                (right * density).roundToInt(),
+                (bottom * density).roundToInt()
+            )
+        } else {
+            selectionRect.setEmpty()
         }
-        clearSelectionOnModeDestroy = true
-        val callback = object : ActionMode.Callback {
-            override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
-                val copy = menu.add(Menu.NONE, MENU_COPY, 0, "Copy")
-                copy.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-                val paste = menu.add(Menu.NONE, MENU_PASTE, 1, "Paste")
-                paste.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-                val session = menu.add(Menu.NONE, MENU_SESSION, 2, "Session")
-                session.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-                val more = menu.add(Menu.NONE, MENU_MORE, 3, "More...")
-                more.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-                return true
+    }
+
+    private fun populateSelectionMenu(menu: Menu): Boolean {
+        val copy = menu.add(Menu.NONE, MENU_COPY, 0, "Copy")
+        copy.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+        val paste = menu.add(Menu.NONE, MENU_PASTE, 1, "Paste")
+        paste.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+        val session = menu.add(Menu.NONE, MENU_SESSION, 2, "Session")
+        session.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+        val more = menu.add(Menu.NONE, MENU_MORE, 3, "More...")
+        more.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+        return true
+    }
+
+    private fun handleSelectionAction(item: MenuItem): Boolean {
+        return when (item.itemId) {
+            MENU_COPY -> {
+                copySelection()
+                true
             }
+            MENU_PASTE -> {
+                finishSelectionActionMode()
+                pasteFromClipboard()
+                true
+            }
+            MENU_SESSION -> {
+                finishSelectionActionMode()
+                showSessions()
+                true
+            }
+            MENU_MORE -> {
+                finishSelectionActionMode()
+                showMenu()
+                true
+            }
+            else -> false
+        }
+    }
+
+    private fun onSelectionModeDestroyed(mode: ActionMode) {
+        if (selectionActionMode === mode) selectionActionMode = null
+        clearTerminalSelection()
+    }
+
+    @TargetApi(Build.VERSION_CODES.M)
+    private fun createFloatingSelectionCallback(): ActionMode.Callback {
+        return object : ActionMode.Callback2() {
+            override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean =
+                populateSelectionMenu(menu)
 
             override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean = false
 
-            override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
-                return when (item.itemId) {
-                    MENU_COPY -> {
-                        copySelection()
-                        true
-                    }
-                    MENU_PASTE -> {
-                        finishSelectionActionMode(clearSelection = true)
-                        pasteFromClipboard()
-                        true
-                    }
-                    MENU_SESSION -> {
-                        finishSelectionActionMode(clearSelection = true)
-                        showSessions()
-                        true
-                    }
-                    MENU_MORE -> {
-                        finishSelectionActionMode(clearSelection = true)
-                        showMenu()
-                        true
-                    }
-                    else -> false
-                }
-            }
+            override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean =
+                handleSelectionAction(item)
 
-            override fun onDestroyActionMode(mode: ActionMode) {
-                selectionActionMode = null
-                if (clearSelectionOnModeDestroy) {
-                    clearTerminalSelection()
+            override fun onDestroyActionMode(mode: ActionMode) =
+                onSelectionModeDestroyed(mode)
+
+            override fun onGetContentRect(mode: ActionMode, view: View, outRect: Rect) {
+                if (selectionRect.isEmpty) {
+                    outRect.set(0, 0, view.width, view.height)
                 } else {
-                    selectedText = ""
+                    outRect.set(selectionRect)
                 }
-                clearSelectionOnModeDestroy = true
             }
         }
+    }
+
+    private fun createSelectionCallback(): ActionMode.Callback {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            return createFloatingSelectionCallback()
+        }
+        return object : ActionMode.Callback {
+            override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean =
+                populateSelectionMenu(menu)
+
+            override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean = false
+
+            override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean =
+                handleSelectionAction(item)
+
+            override fun onDestroyActionMode(mode: ActionMode) =
+                onSelectionModeDestroyed(mode)
+        }
+    }
+
+    private fun invalidateSelectionBar(mode: ActionMode) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            mode.invalidateContentRect()
+        }
+    }
+
+    private fun showSelectionActionMode(text: String) {
+        selectedText = text
+        val existing = selectionActionMode
+        if (existing != null) {
+            existing.invalidate()
+            invalidateSelectionBar(existing)
+            return
+        }
+        val callback = createSelectionCallback()
         selectionActionMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             terminalView.startActionMode(callback, ActionMode.TYPE_FLOATING)
         } else {
@@ -827,19 +917,18 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun finishSelectionActionMode(clearSelection: Boolean = true) {
-        clearSelectionOnModeDestroy = clearSelection
+    private fun finishSelectionActionMode() {
         val mode = selectionActionMode
         if (mode != null) {
             mode.finish()
         } else {
-            clearSelectionOnModeDestroy = true
-            if (clearSelection) clearTerminalSelection() else selectedText = ""
+            clearTerminalSelection()
         }
     }
 
     private fun clearTerminalSelection() {
         selectedText = ""
+        selectionRect.setEmpty()
         if (webReady && !isDestroyed) {
             terminalView.evaluateJavascript("Parroot.clearSelection()", null)
         }
@@ -852,7 +941,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             onTermCopy(text)
         }
-        finishSelectionActionMode(clearSelection = true)
+        finishSelectionActionMode()
     }
 
     private fun onTermCopy(text: String) {
@@ -930,7 +1019,7 @@ class MainActivity : AppCompatActivity() {
             showInstallScreen()
             return
         }
-        finishSelectionActionMode(clearSelection = true)
+        finishSelectionActionMode()
         clearLatches()
         // Stop the old shell's output from landing in the cleared terminal.
         TerminalSession.detach(sessionListener)
@@ -942,7 +1031,7 @@ class MainActivity : AppCompatActivity() {
     private fun switchToSession(number: Int) {
         if (!preinstallManager.isInstalled()) return
         val target = TerminalSession.findSession(number) ?: return
-        finishSelectionActionMode(clearSelection = true)
+        finishSelectionActionMode()
         clearLatches()
         TerminalSession.detach(sessionListener)
         resetTerminalThen {
@@ -963,7 +1052,7 @@ class MainActivity : AppCompatActivity() {
             showInstallScreen()
             return
         }
-        finishSelectionActionMode(clearSelection = true)
+        finishSelectionActionMode()
         clearLatches()
         // If the sessions were stopped from the notification, the service is
         // gone too; bring it back with the fresh session.
@@ -985,7 +1074,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun onTermInput(data: String) {
         if (data.isEmpty()) return
-        if (selectionActionMode != null) finishSelectionActionMode(clearSelection = true)
+        if (selectionActionMode != null) finishSelectionActionMode()
         if (!ctrlLatch && !altLatch) {
             TerminalSession.writeActiveString(data)
             return
@@ -1078,7 +1167,7 @@ class MainActivity : AppCompatActivity() {
                 1f
             )
             setOnClickListener { view ->
-                if (selectionActionMode != null) finishSelectionActionMode(clearSelection = true)
+                if (selectionActionMode != null) finishSelectionActionMode()
                 when (spec.toggle) {
                     TOGGLE_CTRL -> {
                         ctrlLatch = !ctrlLatch
@@ -1402,7 +1491,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onBackPressed() {
         if (selectionActionMode != null) {
-            finishSelectionActionMode(clearSelection = true)
+            finishSelectionActionMode()
             return
         }
         val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
